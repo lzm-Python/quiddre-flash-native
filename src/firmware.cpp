@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <bcrypt.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -11,6 +12,43 @@
 #include <vector>
 
 namespace {
+
+void AddModel(std::vector<std::wstring>& out, const std::wstring& m) {
+    if (m.empty()) return;
+    if (std::find(out.begin(), out.end(), m) == out.end()) out.push_back(m);
+}
+
+// Entry names carry the target model: AP_SM-S928B_....tar.md5, iPhone15,4_18.2_Restore.ipsw
+void CollectModels(const std::vector<std::wstring>& entries, std::vector<std::wstring>& out) {
+    for (const auto& e : entries) {
+        std::size_t pos = 0;
+        while ((pos = e.find(L"SM-", pos)) != std::wstring::npos) {
+            std::size_t i = pos + 3, start = i;
+            while (i < e.size() && i - start < 6 && iswalnum(e[i])) ++i;
+            if (i - start >= 3) {
+                std::wstring m = e.substr(pos, 3 + (i - start));
+                for (auto& c : m) c = (wchar_t)towupper(c);
+                AddModel(out, m);
+            }
+            pos = i;
+        }
+
+        for (const wchar_t* tag : {L"iPhone", L"iPad", L"iPod"}) {
+            std::size_t p = e.find(tag);
+            if (p == std::wstring::npos) continue;
+            std::size_t i = p + wcslen(tag), start = i;
+            while (i < e.size() && iswdigit(e[i])) ++i;
+            if (i == start) continue;
+            std::wstring m = e.substr(p, i - p);
+            if (i < e.size() && e[i] == L',') {
+                std::size_t j = i + 1, ds = j;
+                while (j < e.size() && iswdigit(e[j])) ++j;
+                if (j > ds) m += e.substr(i, j - i);
+            }
+            AddModel(out, m);
+        }
+    }
+}
 
 std::wstring Hex(const std::vector<unsigned char>& bytes) {
     std::wstring out;
@@ -202,6 +240,7 @@ FirmwareReport InspectFirmware(const std::wstring& path) {
         rep.verdict = L"无法识别的包";
     }
 
+    CollectModels(rep.entries, rep.models);
     rep.ok = !rep.kind.empty() && rep.kind != L"未知";
     return rep;
 }
