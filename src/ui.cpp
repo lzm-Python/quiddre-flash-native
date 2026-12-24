@@ -95,6 +95,7 @@ FirmwareReport g_firm;
 std::map<std::wstring, InspectInfo> g_cache;  // device key -> last reading
 std::map<std::wstring, int> g_dup;            // serial -> how many handsets share it
 std::map<std::wstring, HistoryEntry> g_history;  // serial -> past sightings
+std::map<std::wstring, LedgerEntry> g_ledger;    // serial -> vendor / price
 
 void EnsureInspect();
 
@@ -263,7 +264,7 @@ D2D1_RECT_F DetailRect() {
     return R(left, top, g_width - th::MARGIN, bottom);
 }
 
-D2D1_RECT_F HeaderButton(int fromRight, float w = 88.0f) {
+D2D1_RECT_F HeaderButton(int fromRight, float w = 76.0f) {
     float h = 32.0f;
     float y = (th::HEADER_H - h) / 2.0f;
     float right = g_width - th::MARGIN - fromRight * (w + 8.0f);
@@ -275,6 +276,7 @@ D2D1_RECT_F ExportRect() { return HeaderButton(1); }
 D2D1_RECT_F BatchRect() { return HeaderButton(2); }
 D2D1_RECT_F FirmwareRect() { return HeaderButton(3); }
 D2D1_RECT_F ArchiveRect() { return HeaderButton(4); }
+D2D1_RECT_F MarkRect() { return HeaderButton(5); }
 
 D2D1_COLOR_F PillTextColor(const std::wstring& mode) {
     if (mode == L"dfu" || mode == L"recovery" || mode == L"download") return th::col(th::OK_HEX);
@@ -365,7 +367,7 @@ void DrawHeader(ID2D1RenderTarget* rt, Pool& pool) {
 
     DrawLogo(rt, pool, th::MARGIN, (th::HEADER_H - 46.0f) / 2.0f, 46.0f);
 
-    float btnLeft = ArchiveRect().left;
+    float btnLeft = MarkRect().left;
     Text(rt, pool, g_fonts.brand.get(), R(84, 16, btnLeft - 20, 44),
          th::col(th::TEXT_HEX), APP_TITLE);
 
@@ -398,6 +400,7 @@ void DrawHeader(ID2D1RenderTarget* rt, Pool& pool) {
     pillButton(BatchRect(), 2, L"批量验机");
     pillButton(FirmwareRect(), 3, L"固件包");
     pillButton(ArchiveRect(), 4, L"档案");
+    pillButton(MarkRect(), 5, L"标记");
 }
 
 float MiniPill(ID2D1RenderTarget* rt, Pool& pool, float x, float y, const std::wstring& text,
@@ -639,6 +642,18 @@ void DrawDetail(ID2D1RenderTarget* rt, Pool& pool) {
             }
         }
         y = DrawRow(rt, pool, x, y, width, L"历史", hist, true);
+
+        std::wstring ledger = L"未标记";
+        auto lit = g_ledger.find(serial);
+        if (!serial.empty() && lit != g_ledger.end()) {
+            std::wstring v = lit->second.vendor;
+            std::wstring p = lit->second.price;
+            if (!v.empty() && !p.empty()) ledger = v + L" · ¥" + p;
+            else if (!v.empty()) ledger = v;
+            else if (!p.empty()) ledger = L"¥" + p;
+            else ledger = L"已标记（无供应商）";
+        }
+        y = DrawRow(rt, pool, x, y, width, L"台账", ledger);
     }
 
     if (g_firm.ok) {
@@ -673,7 +688,7 @@ void DrawFooter(ID2D1RenderTarget* rt, Pool& pool) {
     Text(rt, pool, g_fonts.status.get(), R(th::MARGIN + 4, top + 9, g_width / 2, top + 28),
          th::col(th::MUTED_HEX), g_status);
 
-    std::wstring version = L"Quiddre Flash 1.4.0";
+    std::wstring version = L"Quiddre Flash 1.5.0";
     float vw = TextWidth(version, 11.0f);
     Text(rt, pool, g_fonts.status.get(), R(g_width - 24 - vw, top + 9, g_width - 24, top + 28),
          th::col(th::MUTED_HEX), version);
@@ -704,6 +719,192 @@ const Device* SelectedDevice() {
         if (d.key() == g_selected) return &d;
     }
     return nullptr;
+}
+
+// ---------------------------------------------------------------------------
+// Ledger prompt: a small native window with real EDIT controls. Text input,
+// IME and paste are the one thing worth delegating to the system rather than
+// drawing by hand.
+// ---------------------------------------------------------------------------
+constexpr wchar_t MARK_CLASS[] = L"QuiddreFlashMarkDlg";
+constexpr int MK_VENDOR = 2100;
+constexpr int MK_PRICE = 2101;
+constexpr int MK_NOTE = 2102;
+constexpr int MK_OK = 2103;
+constexpr int MK_CANCEL = 2104;
+
+bool g_markClassReg = false;
+bool g_markOk = false;
+std::wstring g_mkVendor;
+std::wstring g_mkPrice;
+std::wstring g_mkNote;
+std::wstring g_mkTitle;
+
+std::wstring ReadEdit(HWND dlg, int id) {
+    wchar_t buf[512]{};
+    GetWindowTextW(GetDlgItem(dlg, id), buf, 511);
+    std::wstring s = buf;
+    // trim both ends so a stray space does not become a distinct vendor
+    while (!s.empty() && (s.back() == L' ' || s.back() == L'\r' || s.back() == L'\n')) s.pop_back();
+    std::size_t start = 0;
+    while (start < s.size() && (s[start] == L' ' || s[start] == L'\r' || s[start] == L'\n')) ++start;
+    return s.substr(start);
+}
+
+LRESULT CALLBACK MarkProc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+    case WM_COMMAND: {
+        int id = (int)LOWORD(wp);
+        if (id == MK_OK) {
+            g_mkVendor = ReadEdit(w, MK_VENDOR);
+            g_mkPrice = ReadEdit(w, MK_PRICE);
+            g_mkNote = ReadEdit(w, MK_NOTE);
+            if (g_mkNote.size() > 200) g_mkNote.resize(200);
+            g_markOk = true;
+            DestroyWindow(w);
+            return 0;
+        }
+        if (id == MK_CANCEL) {
+            DestroyWindow(w);
+            return 0;
+        }
+        return 0;
+    }
+    case WM_CLOSE:
+        DestroyWindow(w);
+        return 0;
+    case WM_KEYDOWN:
+        if (wp == VK_ESCAPE) {
+            DestroyWindow(w);
+            return 0;
+        }
+        break;
+    default:
+        break;
+    }
+    return DefWindowProcW(w, msg, wp, lp);
+}
+
+bool RunMarkDialog(HWND parent, const std::wstring& title, const LedgerEntry& seed) {
+    if (!g_markClassReg) {
+        WNDCLASSEXW wc{};
+        wc.cbSize = sizeof(wc);
+        wc.lpfnWndProc = MarkProc;
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.lpszClassName = MARK_CLASS;
+        wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+        wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        RegisterClassExW(&wc);
+        g_markClassReg = true;
+    }
+
+    g_markOk = false;
+    g_mkVendor = seed.vendor;
+    g_mkPrice = seed.price;
+    g_mkNote = seed.note;
+
+    RECT pr{};
+    GetWindowRect(parent, &pr);
+    int ww = 560, wh = 300;
+    int wx = pr.left + ((pr.right - pr.left) - ww) / 2;
+    int wy = pr.top + ((pr.bottom - pr.top) - wh) / 2;
+
+    HWND dlg = CreateWindowExW(WS_EX_DLGMODALFRAME, MARK_CLASS, title.c_str(),
+                               WS_POPUP | WS_CAPTION | WS_SYSMENU, wx, wy, ww, wh, parent,
+                               nullptr, GetModuleHandleW(nullptr), nullptr);
+    if (!dlg) return false;
+
+    HFONT font = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+
+    auto label = [&](const wchar_t* text, int y) {
+        HWND s = CreateWindowExW(0, L"STATIC", text, WS_CHILD | WS_VISIBLE, 22, y + 6, 90, 20,
+                                 dlg, nullptr, nullptr, nullptr);
+        SendMessageW(s, WM_SETFONT, (WPARAM)font, TRUE);
+    };
+    auto edit = [&](int id, int y, int hgt, const std::wstring& init, bool multi) {
+        HWND e = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", init.c_str(),
+                                 WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL | (multi ? ES_MULTILINE : 0),
+                                 118, y, 400, hgt, dlg, (HMENU)(INT_PTR)id, nullptr, nullptr);
+        SendMessageW(e, WM_SETFONT, (WPARAM)font, TRUE);
+        SendMessageW(e, EM_SETSEL, 0, -1);
+        return e;
+    };
+    auto button = [&](const wchar_t* text, int id, int x, int y, bool def) {
+        HWND b = CreateWindowExW(0, L"BUTTON", text,
+                                 WS_CHILD | WS_VISIBLE | WS_TABSTOP |
+                                     (def ? BS_DEFPUSHBUTTON : BS_PUSHBUTTON),
+                                 x, y, 110, 32, dlg, (HMENU)(INT_PTR)id, nullptr, nullptr);
+        SendMessageW(b, WM_SETFONT, (WPARAM)font, TRUE);
+        return b;
+    };
+
+    label(L"供应商", 20);
+    edit(MK_VENDOR, 16, 26, seed.vendor, false);
+    label(L"收机价", 60);
+    edit(MK_PRICE, 56, 26, seed.price, false);
+    label(L"备注", 100);
+    edit(MK_NOTE, 96, 72, seed.note, true);
+    button(L"保存", MK_OK, 288, 186, true);
+    button(L"取消", MK_CANCEL, 408, 186, false);
+
+    ShowWindow(dlg, SW_SHOW);
+    EnableWindow(parent, FALSE);
+    SetFocus(GetDlgItem(dlg, MK_VENDOR));
+
+    MSG msg{};
+    while (IsWindow(dlg) && GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        if (!IsDialogMessageW(dlg, &msg)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+
+    EnableWindow(parent, TRUE);
+    SetForegroundWindow(parent);
+    return g_markOk;
+}
+
+void DoMark() {
+    const Device* dev = SelectedDevice();
+    if (!dev) {
+        g_status = L"先选一台设备";
+        InvalidateRect(g_hwnd, nullptr, FALSE);
+        return;
+    }
+
+    std::wstring serial = g_infoDone && g_infoKey == dev->key() && !g_info.serial.empty()
+                              ? g_info.serial
+                              : dev->serial;
+    if (serial.empty()) {
+        g_status = L"这台读不到序列号，记账无法对上机器";
+        InvalidateRect(g_hwnd, nullptr, FALSE);
+        return;
+    }
+
+    LedgerEntry seed;
+    auto it = g_ledger.find(serial);
+    if (it != g_ledger.end()) seed = it->second;
+
+    std::wstring title = L"标记 · " + dev->name + L" · " + serial;
+    if (!RunMarkDialog(g_hwnd, title, seed)) return;
+
+    LedgerEntry e;
+    e.vendor = g_mkVendor;
+    e.price = g_mkPrice;
+    e.note = g_mkNote;
+    SYSTEMTIME st{};
+    GetLocalTime(&st);
+    wchar_t stamp[32];
+    swprintf_s(stamp, L"%04d-%02d-%02d %02d:%02d", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute);
+    e.when = stamp;
+
+    if (SaveLedgerEntry(serial, e)) {
+        g_ledger = LoadLedger();
+        g_status = e.vendor.empty() ? L"已保存备注" : L"已记台账 · " + e.vendor;
+    } else {
+        g_status = L"台账写入失败";
+    }
+    InvalidateRect(g_hwnd, nullptr, FALSE);
 }
 
 // Runs once per selection: reading a handset costs a few hundred milliseconds.
@@ -916,7 +1117,9 @@ void Refresh(HWND hwnd, bool force) {
     if (!histLoaded) {
         histLoaded = true;
         g_history = LoadHistory();
+        g_ledger = LoadLedger();
     }
+
 
 
     std::vector<Device> devices = ClassifyDevices(EnumerateUsbNodes());
@@ -975,6 +1178,7 @@ void MouseMove(HWND hwnd, int px, int py) {
     else if (hit(BatchRect())) btn = 2;
     else if (hit(FirmwareRect())) btn = 3;
     else if (hit(ArchiveRect())) btn = 4;
+    else if (hit(MarkRect())) btn = 5;
     if (btn != g_btnHover) {
         g_btnHover = btn;
         InvalidateRect(g_hwnd, nullptr, FALSE);
@@ -1037,6 +1241,12 @@ void LeftDown(HWND hwnd, int px, int py) {
         return;
     }
 
+    D2D1_RECT_F markBtn = MarkRect();
+    if (x >= markBtn.left && x <= markBtn.right && y >= markBtn.top && y <= markBtn.bottom) {
+        DoMark();
+        return;
+    }
+
     D2D1_RECT_F arcBtn = ArchiveRect();
     if (x >= arcBtn.left && x <= arcBtn.right && y >= arcBtn.top && y <= arcBtn.bottom) {
         std::wstring path = ArchivePath();
@@ -1048,7 +1258,7 @@ void LeftDown(HWND hwnd, int px, int py) {
                 AppendArchive(none, g_cache, g_dup);
             }
             ShellExecuteW(nullptr, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-            g_status = L"已打开验机档案";
+            g_status = L"已打开档案 · 首次可能要先选打开方式（勾选始终即可）";
         }
         InvalidateRect(hwnd, nullptr, FALSE);
         return;
