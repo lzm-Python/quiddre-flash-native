@@ -32,6 +32,8 @@ InspectInfo InspectApple(const std::wstring& udid);
 InspectInfo InspectPortable(const std::wstring& hint);
 
 // Write one CSV row per device. Entries already present in `cache` are reused
-// instead of hitting the handset again. Returns the row count, 0 on failure.
+// instead of hitting the handset again; `dup` supplies the serial counts from
+// the last batch run so the table can carry a duplicate flag.
 std::size_t WriteInspectionCsv(const std::wstring& path, const std::vector<Device>& devices,
-                               const std::map<std::wstring, InspectInfo>* cache = nullptr);
+                               const std::map<std::wstring, InspectInfo>* cache = nullptr,
+                               const std::map<std::wstring, int>* dup = nullptr);
