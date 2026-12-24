@@ -51,3 +51,16 @@ std::size_t AppendArchive(const std::vector<Device>& devices,
                           const std::map<std::wstring, InspectInfo>& cache,
                           const std::map<std::wstring, int>& dup);
 std::map<std::wstring, HistoryEntry> LoadHistory();
+
+// Per-serial bookkeeping the trader fills in by hand: where it came from,
+// what it cost. Keyed by serial so it survives across sessions.
+struct LedgerEntry {
+    std::wstring vendor;
+    std::wstring price;
+    std::wstring note;
+    std::wstring when;  // "YYYY-MM-DD HH:MM"
+};
+
+std::wstring LedgerPath();
+std::map<std::wstring, LedgerEntry> LoadLedger();
+bool SaveLedgerEntry(const std::wstring& serial, const LedgerEntry& entry);
