@@ -9,6 +9,7 @@
 #include <portabledevicetypes.h>
 
 #include <objbase.h>
+#include <shlobj.h>
 
 #include <algorithm>
 #include <cstdint>
@@ -465,4 +466,161 @@ std::size_t WriteInspectionCsv(const std::wstring& path, const std::vector<Devic
     }
     fclose(f);
     return rows;
+}
+
+namespace {
+
+std::string ToUtf8(const std::wstring& w) {
+    std::string out;
+    int need = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), nullptr, 0, nullptr, nullptr);
+    if (need > 0) {
+        out.resize((size_t)need);
+        WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), out.data(), need, nullptr, nullptr);
+    }
+    return out;
+}
+
+std::wstring FromUtf8(const std::string& s) {
+    std::wstring out;
+    int need = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), nullptr, 0);
+    if (need > 0) {
+        out.resize((size_t)need);
+        MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), out.data(), need);
+    }
+    return out;
+}
+
+// Splits one CSV line, honouring the doubled quotes CsvEscape produces.
+std::vector<std::wstring> SplitCsvLine(const std::wstring& line) {
+    std::vector<std::wstring> out;
+    std::wstring cur;
+    bool quoted = false;
+    for (std::size_t i = 0; i < line.size(); ++i) {
+        wchar_t c = line[i];
+        if (quoted) {
+            if (c == L'"') {
+                if (i + 1 < line.size() && line[i + 1] == L'"') {
+                    cur += L'"';
+                    ++i;
+                } else {
+                    quoted = false;
+                }
+            } else {
+                cur += c;
+            }
+        } else if (c == L'"') {
+            quoted = true;
+        } else if (c == L',') {
+            out.push_back(cur);
+            cur.clear();
+        } else {
+            cur += c;
+        }
+    }
+    out.push_back(cur);
+    return out;
+}
+
+}  // namespace
+
+std::wstring ArchivePath() {
+    wchar_t dir[MAX_PATH]{};
+    if (FAILED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, SHGFP_TYPE_CURRENT, dir)))
+        return std::wstring();
+    std::wstring folder = std::wstring(dir) + L"\\QuiddreFlash";
+    CreateDirectoryW(folder.c_str(), nullptr);
+    return folder + L"\\history.csv";
+}
+
+std::size_t AppendArchive(const std::vector<Device>& devices,
+                          const std::map<std::wstring, InspectInfo>& cache,
+                          const std::map<std::wstring, int>& dup) {
+    std::wstring path = ArchivePath();
+    if (path.empty()) return 0;
+
+    bool fresh = GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES;
+    FILE* f = nullptr;
+    if (_wfopen_s(&f, path.c_str(), fresh ? L"wb" : L"ab") != 0 || !f) return 0;
+
+    SYSTEMTIME st{};
+    GetLocalTime(&st);
+    wchar_t stamp[32];
+    swprintf_s(stamp, L"%04d-%02d-%02d %02d:%02d", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute);
+
+    auto writeLine = [&](const std::wstring& line) {
+        std::string utf8 = ToUtf8(line);
+        fwrite(utf8.data(), 1, utf8.size(), f);
+    };
+
+    if (fresh) {
+        writeLine(std::wstring(L"\xFEFF") +
+                  L"时间,平台,型号,序列号,固件,电量,激活状态,重复,来源\r\n");
+    }
+
+    std::size_t rows = 0;
+    for (const Device& d : devices) {
+        auto it = cache.find(d.key());
+        if (it == cache.end()) continue;
+        const InspectInfo& i = it->second;
+        std::wstring serial = i.serial.empty() ? d.serial : i.serial;
+        if (serial.empty()) continue;
+
+        std::wstring dupText = L"-";
+        auto dit = dup.find(serial);
+        if (dit != dup.end() && dit->second > 1) dupText = L"x" + std::to_wstring(dit->second);
+
+        std::wstring line;
+        line += std::wstring(stamp) + L",";
+        line += CsvEscape(d.platform) + L",";
+        line += CsvEscape(i.model.empty() ? d.model : i.model) + L",";
+        line += CsvEscape(serial) + L",";
+        line += CsvEscape(i.firmware) + L",";
+        line += CsvEscape(i.battery) + L",";
+        line += CsvEscape(i.activation) + L",";
+        line += CsvEscape(dupText) + L",";
+        line += CsvEscape(i.source) + L"\r\n";
+        writeLine(line);
+        ++rows;
+    }
+    fclose(f);
+    return rows;
+}
+
+std::map<std::wstring, HistoryEntry> LoadHistory() {
+    std::map<std::wstring, HistoryEntry> out;
+    std::wstring path = ArchivePath();
+    if (path.empty()) return out;
+
+    FILE* f = nullptr;
+    if (_wfopen_s(&f, path.c_str(), L"rb") != 0 || !f) return out;
+    std::string raw;
+    char buf[4096];
+    std::size_t got = 0;
+    while ((got = fread(buf, 1, sizeof(buf), f)) > 0) raw.append(buf, got);
+    fclose(f);
+    if (raw.empty()) return out;
+
+    std::wstring text = FromUtf8(raw);
+    if (!text.empty() && text[0] == 0xFEFF) text.erase(0, 1);
+
+    std::size_t pos = 0;
+    bool header = true;
+    while (pos < text.size()) {
+        std::size_t e = text.find(L'\n', pos);
+        std::wstring line = (e == std::wstring::npos) ? text.substr(pos) : text.substr(pos, e - pos);
+        pos = (e == std::wstring::npos) ? text.size() : e + 1;
+        if (!line.empty() && line.back() == L'\r') line.pop_back();
+        if (line.empty()) continue;
+        if (header) {
+            header = false;
+            continue;
+        }
+
+        auto cols = SplitCsvLine(line);
+        if (cols.size() < 4 || cols[3].empty()) continue;
+        HistoryEntry& ent = out[cols[3]];
+        ent.count += 1;
+        if (cols[0] > ent.last) ent.last = cols[0];
+    }
+    return out;
 }
