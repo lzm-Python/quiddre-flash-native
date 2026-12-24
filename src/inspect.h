@@ -7,6 +7,7 @@
 //         trusted pairing simply reports that fact instead of guessing.
 // Samsung: Windows Portable Devices (MTP), which already has a driver.
 
+#include <map>
 #include <string>
 #include <vector>
 
@@ -30,5 +31,7 @@ InspectInfo InspectApple(const std::wstring& udid);
 // `hint` is the friendly name; used to pick the matching MTP device.
 InspectInfo InspectPortable(const std::wstring& hint);
 
-// Write one CSV row per device. Returns the byte count, 0 on failure.
-std::size_t WriteInspectionCsv(const std::wstring& path, const std::vector<Device>& devices);
+// Write one CSV row per device. Entries already present in `cache` are reused
+// instead of hitting the handset again. Returns the row count, 0 on failure.
+std::size_t WriteInspectionCsv(const std::wstring& path, const std::vector<Device>& devices,
+                               const std::map<std::wstring, InspectInfo>* cache = nullptr);
