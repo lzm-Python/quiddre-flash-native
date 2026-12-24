@@ -17,6 +17,7 @@ struct FirmwareReport {
     unsigned long long size = 0;
     std::vector<std::wstring> entries;
     std::vector<std::wstring> parts;
+    std::vector<std::wstring> models;  // SM-S928B / iPhone15,4 found in entry names
 };
 
 FirmwareReport InspectFirmware(const std::wstring& path);
