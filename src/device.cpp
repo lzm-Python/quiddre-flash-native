@@ -151,38 +151,44 @@ std::wstring SamsungName(const UsbNode& node, const std::wstring& model) {
     return L"Samsung 设备";
 }
 
+// Two handsets may report the same serial (refurbs, cloned boards), so the
+// instance path is what keeps them apart. This maps an interface child back to
+// its parent: USB\VID_x&PID_y&MI_00\PORT -> USB\VID_x&PID_y\PORT
+std::wstring ParentKey(const std::wstring& id) {
+    size_t mi = id.find(L"&MI_");
+    if (mi == std::wstring::npos) return id;
+    size_t slash = id.find(L'\\', mi);
+    if (slash == std::wstring::npos) return id;
+    return id.substr(0, mi) + id.substr(slash);
+}
+
 std::vector<UsbNode> Representatives(const std::vector<UsbNode>& nodes) {
-    std::vector<UsbNode> parents;
-    std::map<std::pair<unsigned, unsigned>, UsbNode> orphans;
+    std::map<std::wstring, UsbNode> picked;
 
     for (const auto& node : nodes) {
         if (node.vid != VID_APPLE && node.vid != VID_SAMSUNG) continue;
-        if (node.childInterface) {
-            orphans.emplace(std::make_pair(node.vid, node.pid), node);
-        } else {
-            parents.push_back(node);
+        std::wstring k = ParentKey(node.instanceId);
+        auto it = picked.find(k);
+        if (it == picked.end()) {
+            picked[k] = node;
+        } else if (it->second.childInterface && !node.childInterface) {
+            it->second = node;  // prefer the parent row
         }
     }
 
-    for (const auto& [key, node] : orphans) {
-        bool covered = false;
-        for (const auto& parent : parents) {
-            if (parent.vid == key.first && parent.pid == key.second) {
-                covered = true;
-                break;
-            }
-        }
-        if (!covered) parents.push_back(node);
-    }
+    std::vector<UsbNode> parents;
+    parents.reserve(picked.size());
+    for (auto& kv : picked) parents.push_back(kv.second);
     return parents;
 }
 
 }  // namespace
 
 std::wstring Device::key() const {
-    wchar_t buf[64];
-    swprintf_s(buf, L"%04x:%04x:%ls", vid, pid, serial.c_str());
-    return buf;
+    const std::wstring& tail = instanceId.empty() ? serial : instanceId;
+    wchar_t buf[32];
+    swprintf_s(buf, L"%04x:%04x:", vid, pid);
+    return buf + tail;
 }
 
 std::vector<std::wstring> Device::capabilities() const {
@@ -231,8 +237,8 @@ std::vector<Device> ClassifyDevices(const std::vector<UsbNode>& nodes) {
     std::map<std::wstring, const UsbNode*> seen;
 
     for (const auto& node : Representatives(nodes)) {
-        std::wstring ident = node.serial.empty() ? node.instanceId : node.serial;
-        wchar_t buf[64];
+        std::wstring ident = node.instanceId.empty() ? node.serial : node.instanceId;
+        wchar_t buf[32];
         swprintf_s(buf, L"%04x:%04x:", node.vid, node.pid);
         std::wstring k = buf + ident;
         if (!seen.count(k)) seen[k] = &node;
@@ -245,6 +251,7 @@ std::vector<Device> ClassifyDevices(const std::vector<UsbNode>& nodes) {
         d.desc = node->desc;
         d.serial = node->serial.empty() ? L"未暴露" : node->serial;
         d.location = node->location;
+        d.instanceId = node->instanceId;
 
         if (node->vid == VID_APPLE) {
             d.platform = L"Apple";
