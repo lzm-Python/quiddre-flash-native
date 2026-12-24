@@ -128,7 +128,7 @@ int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int show) {
     if (!RegisterClassExW(&wc)) return 1;
 
     DWORD style = WS_OVERLAPPEDWINDOW;
-    RECT rc{0, 0, 1180, 760};
+    RECT rc{0, 0, 1180, 820};
     UINT dpi = GetDpiForSystem();
     AdjustWindowRectExForDpi(&rc, style, FALSE, 0, dpi);
 
