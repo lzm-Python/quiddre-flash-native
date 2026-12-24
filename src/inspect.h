@@ -37,3 +37,17 @@ InspectInfo InspectPortable(const std::wstring& hint);
 std::size_t WriteInspectionCsv(const std::wstring& path, const std::vector<Device>& devices,
                                const std::map<std::wstring, InspectInfo>* cache = nullptr,
                                const std::map<std::wstring, int>* dup = nullptr);
+
+// Local archive of every inspection run: %LOCALAPPDATA%\QuiddreFlash\history.csv
+// Same serial turning up again on another handset is the clone/refurb signal,
+// and only a log across sessions can show it.
+struct HistoryEntry {
+    int count = 0;
+    std::wstring last;  // "YYYY-MM-DD HH:MM"
+};
+
+std::wstring ArchivePath();
+std::size_t AppendArchive(const std::vector<Device>& devices,
+                          const std::map<std::wstring, InspectInfo>& cache,
+                          const std::map<std::wstring, int>& dup);
+std::map<std::wstring, HistoryEntry> LoadHistory();
