@@ -27,6 +27,7 @@ struct Device {
     std::wstring desc;
     std::wstring serial;
     std::wstring location;
+    std::wstring instanceId;  // unique per physical port, survives cloned serials
     bool flashable = false;
 
     std::wstring key() const;
