@@ -1,12 +1,12 @@
 # Quiddre Flash（原生版）
 
-iOS 与 Samsung 设备识器 + 验机工具，Windows 原生实现。控件层是 Win32 + Direct2D 自绘，产物是 **361 KB** 的单文件 exe：不依赖运行时、不依赖任何 DLL、不释放临时目录、冷启动 0.3 秒内出窗口。
+iOS 与 Samsung 设备识器 + 验机工具，Windows 原生实现。控件层是 Win32 + Direct2D 自绘，产物是 **377 KB** 的单文件 exe：不依赖运行时、不依赖任何 DLL、不释放临时目录、冷启动 0.3 秒内出窗口。
 
 ## 为什么单开一个原生版
 
 Python + PySide6 那版压到 24.7 MB 已经是 Qt 的下限，而且 PyInstaller 单文件每次启动都要解包到临时目录。原生版把这两件事一起解决：
 
-- 体积 24.7 MB → 361 KB
+- 体积 24.7 MB → 377 KB
 - 启动从 2–4 秒降到 0.3 秒，无临时目录解包
 - 依赖只剩系统自带的 d2d1.dll / dwrite.dll / setupapi.dll / bcrypt.dll
 - 静态编译、无壳、无自解压，杀软误报面小
@@ -20,6 +20,18 @@ Python + PySide6 那版压到 24.7 MB 已经是 Qt 的下限，而且 PyInstalle
 - 模式判定：先用内置 PID 表，未命中退回描述关键字（DFU / Recovery / Download / MTP）
 - 轮询：`SetTimer` 1.5 秒一次，生成设备签名，变了才重绘
 - CRT：静态链接 `/MT`，加 `/GL /LTCG /OPT:REF /OPT:ICF`
+
+## 1.4 新增
+
+### 本地验机档案
+
+每次 `批量验机` 跑完，结果追加进 `%LOCALAPPDATA%\QuiddreFlash\history.csv`，不联网、不传云端，只在你这台机器上。
+
+- 详情面板多一行「历史」：首次见到的机器写「首次出现」，见过的写「档案 N 次 · 最近 日期」
+- 顶部新增 `档案` 按钮，直接打开这份 CSV（第一次点会先建表头）
+- 为什么要跨会话留档：同一串序列号今天是这台、下周出现在另一台，这才是克隆板/翻新机反复流入的证据。只看当前插着的几台，永远只能发现"同时插着的两台重号"
+
+档案列：时间, 平台, 型号, 序列号, 固件, 电量, 激活状态, 重复, 来源。同一台机器测两次就是两行，方便按时间回看。
 
 ## 1.3 新增
 
@@ -119,7 +131,7 @@ build.ps1       编译脚本（静态链接、LTCG、大小优化）
 
 ## 与 Python 版的关系
 
-两版并存、互不覆盖：Python 版在 `QuiddreFlash` 目录（24.7 MB），原生版在 `QuiddreFlashCpp` 目录（361 KB）。原生版是主推版本，Python 版留作参照与功能试验田。
+两版并存、互不覆盖：Python 版在 `QuiddreFlash` 目录（24.7 MB），原生版在 `QuiddreFlashCpp` 目录（377 KB）。原生版是主推版本，Python 版留作参照与功能试验田。
 
 ## 已知限制
 
