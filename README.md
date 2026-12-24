@@ -1,14 +1,14 @@
 # Quiddre Flash（原生版）
 
-iOS 与 Samsung 设备识别工具，Windows 原生实现。和 Python 版功能一致，但控件层换成 Win32 + Direct2D 自绘，产物是 **335 KB** 的单文件 exe：不依赖运行时、不依赖任何 DLL、不释放临时目录、冷启动 0.3 秒内出窗口。
+iOS 与 Samsung 设备识器 + 验机工具，Windows 原生实现。控件层是 Win32 + Direct2D 自绘，产物是 **345 KB** 的单文件 exe：不依赖运行时、不依赖任何 DLL、不释放临时目录、冷启动 0.3 秒内出窗口。
 
 ## 为什么单开一个原生版
 
 Python + PySide6 那版压到 24.7 MB 已经是 Qt 的下限，而且 PyInstaller 单文件每次启动都要解包到临时目录。原生版把这两件事一起解决：
 
-- 体积 24.7 MB → 335 KB
+- 体积 24.7 MB → 345 KB
 - 启动从 2–4 秒降到 0.3 秒，无临时目录解包
-- 依赖只剩系统自带的 d2d1.dll / dwrite.dll / setupapi.dll
+- 依赖只剩系统自带的 d2d1.dll / dwrite.dll / setupapi.dll / bcrypt.dll
 - 静态编译、无壳、无自解压，杀软误报面小
 
 ## 技术构成
@@ -21,14 +21,39 @@ Python + PySide6 那版压到 24.7 MB 已经是 Qt 的下限，而且 PyInstalle
 - 轮询：`SetTimer` 1.5 秒一次，生成设备签名，变了才重绘
 - CRT：静态链接 `/MT`，加 `/GL /LTCG /OPT:REF /OPT:ICF`
 
+## 1.1 新增能力
+
+### 验机
+
+选中一台设备即读一次信息，字段缺失就显示 `—`，不猜、不填假值。
+
+- Apple：本地 usbmuxd（TCP 27015）→ lockdown 62078 → `GetValue` 读 ProductType / ProductVersion / SerialNumber / ActivationState。未配对时读取会被拒，界面直接写"需先在手机上点「信任」"，不做任何绕过
+- Samsung：Windows Portable Devices（MTP，系统自带驱动）读型号、厂商、固件版本、序列号、电量百分比
+- 导出：`导出验机表` 写 CSV（UTF-8 BOM，Excel 直接打开），一台一行，含平台 / 名称 / 模式 / 型号 / 序列号 / 固件 / 电量 / 激活状态 / VID / PID / 数据来源
+
+### 固件包预检
+
+`固件包` 按钮选一个 `.tar.md5` / `.tar` / `.ipsw` / `.zip`，先在本地过一遍再谈刷：
+
+- 认包类型：Samsung 官方包 / Apple IPSW
+- 列内部条目，判断 AP / BL / CP / CSC 结构是否齐全，或 IPSW 是否含 BuildManifest
+- 算 SHA256 与 MD5（CNG，与 `Get-FileHash` 逐位对齐验证过）
+- 结论写在详情面板底部条与状态栏
+
+## 边界（明确未做）
+
+1.1 只有"读"和"校验"，**没有写入**。DFU / Download 下的闪存写入（Apple `idevicerestore` 流程、Samsung Odin 协议）尚未实现，按钮也不存在，不会让人误以为能刷。
+
+同一套红线继续生效，永久不做：改 IMEI、绕过激活锁、注入未签名固件、任何"一键秒解"。
+
 ## 功能
 
 - 实时监听插拔与模式切换，列表自动刷新
 - Apple：正常模式、恢复模式、DFU 模式
 - Samsung：正常模式、Download（Odin）模式、Recovery 模式
 - 每台设备卡片：机型名、序列号、模式 pill
-- 详情面板：基本信息、连接信息（VID/PID、端口位置）、当前可执行操作
-- 空态引导、状态栏原因提示、重新扫描按钮、滚轮滚动、高 DPI 适配、深色标题栏
+- 详情面板：基本信息、连接信息、验机信息、当前可执行操作
+- 空态引导、状态栏原因提示、重新扫描、导出验机表、固件包预检、滚轮滚动、高 DPI 适配、深色标题栏
 
 ## 构建
 
@@ -51,6 +76,10 @@ src/
   ui.h          绘制层对外接口
   device.cpp    SetupAPI 枚举、VID/PID 分类、模式判定
   device.h      设备数据结构
+  inspect.cpp   usbmuxd / lockdown 与 MTP 读取、CSV 导出
+  inspect.h     验机层接口
+  firmware.cpp  固件包识别、条目解析、SHA256 / MD5
+  firmware.h    固件预检接口
   theme.h       配色与尺寸（DIP）
 res/
   app.rc        图标资源
@@ -62,16 +91,11 @@ build.ps1       编译脚本（静态链接、LTCG、大小优化）
 
 ## 与 Python 版的关系
 
-两版并存、互不覆盖：Python 版在 `QuiddreFlash` 目录（24.7 MB），原生版在 `QuiddreFlashCpp` 目录（335 KB）。原生版是主推版本，Python 版留作参照与功能试验田。
+两版并存、互不覆盖：Python 版在 `QuiddreFlash` 目录（24.7 MB），原生版在 `QuiddreFlashCpp` 目录（345 KB）。原生版是主推版本，Python 版留作参照与功能试验田。
 
 ## 已知限制
 
 - 未做代码签名，首次运行有 SmartScreen 提示
 - 只覆盖 USB 有线连接
-- 1.0 只识别，不含刷机、备份、文件传输
-
-## 许可
-
-本项目采用 MIT 许可，全文见 [LICENSE](LICENSE)。可自由使用、修改、商用与闭源分发，只需保留版权与许可声明；作者不对使用后果承担责任。
-
-运行时只调用系统自带的 d2d1.dll / dwrite.dll / setupapi.dll，不链接任何第三方库；构建期用到的 Pillow（仅用于生成 ico）遵循 HPND 许可。
+- 低层模式（DFU / Recovery / Download）下读不到设备信息，属正常现象
+- MTP 属性取决于固件是否开放，缺字段不报错，显示 `—`
