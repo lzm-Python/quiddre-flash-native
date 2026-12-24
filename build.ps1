@@ -56,11 +56,12 @@ if exist "%WindowsSdkVerBinPath%x64\rc.exe" set RC="%WindowsSdkVerBinPath%x64\rc
 if errorlevel 1 exit /b 1
 cl /nologo /O2 /MT /GL /std:c++20 /utf-8 /EHsc /W3 /DUNICODE /D_UNICODE ^
    /Fo"build\\" /Fd"build\\" ^
-   src\main.cpp src\ui.cpp src\device.cpp build\app.res ^
+   src\main.cpp src\ui.cpp src\device.cpp src\inspect.cpp src\firmware.cpp build\app.res ^
    /Fe:"dist\QuiddreFlash.exe" ^
    /link /SUBSYSTEM:WINDOWS /ENTRY:wWinMainCRTStartup ^
    /OPT:REF /OPT:ICF /LTCG ^
-   d2d1.lib dwrite.lib setupapi.lib dwmapi.lib user32.lib gdi32.lib ole32.lib
+   d2d1.lib dwrite.lib setupapi.lib dwmapi.lib user32.lib gdi32.lib ole32.lib ^
+   comdlg32.lib bcrypt.lib ws2_32.lib PortableDeviceGuids.lib
 exit /b %errorlevel%
 "@
 
