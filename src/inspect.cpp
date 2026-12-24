@@ -410,8 +410,10 @@ std::size_t WriteInspectionCsv(const std::wstring& path, const std::vector<Devic
 
     std::string head =
         "\xEF\xBB\xBF"
-        "序号,平台,设备名称,模式,型号,序列号,固件,电量,激活状态,重复,VID,PID,数据来源\r\n";
+        "序号,平台,设备名称,模式,型号,序列号,固件,电量,激活状态,重复,供应商,收机价,VID,PID,数据来源\r\n";
     fwrite(head.data(), 1, head.size(), f);
+
+    auto ledger = LoadLedger();
 
     std::size_t rows = 0;
     for (std::size_t i = 0; i < devices.size(); ++i) {
@@ -437,6 +439,14 @@ std::size_t WriteInspectionCsv(const std::wstring& path, const std::vector<Devic
             }
         }
 
+        std::wstring vendor = L"-";
+        std::wstring price = L"-";
+        auto lit = ledger.find(serial);
+        if (lit != ledger.end()) {
+            if (!lit->second.vendor.empty()) vendor = lit->second.vendor;
+            if (!lit->second.price.empty()) price = lit->second.price;
+        }
+
         std::wstring line;
         line += std::to_wstring(i + 1) + L",";
         line += CsvEscape(d.platform) + L",";
@@ -448,6 +458,8 @@ std::size_t WriteInspectionCsv(const std::wstring& path, const std::vector<Devic
         line += CsvEscape(info.battery) + L",";
         line += CsvEscape(info.activation) + L",";
         line += CsvEscape(dupFlag) + L",";
+        line += CsvEscape(vendor) + L",";
+        line += CsvEscape(price) + L",";
         wchar_t hex[32];
         swprintf_s(hex, L"%04X,%04X,", d.vid, d.pid);
         line += hex;
@@ -554,8 +566,10 @@ std::size_t AppendArchive(const std::vector<Device>& devices,
 
     if (fresh) {
         writeLine(std::wstring(L"\xFEFF") +
-                  L"时间,平台,型号,序列号,固件,电量,激活状态,重复,来源\r\n");
+                  L"时间,平台,型号,序列号,固件,电量,激活状态,重复,供应商,收机价,来源\r\n");
     }
+
+    auto ledger = LoadLedger();
 
     std::size_t rows = 0;
     for (const Device& d : devices) {
@@ -569,6 +583,14 @@ std::size_t AppendArchive(const std::vector<Device>& devices,
         auto dit = dup.find(serial);
         if (dit != dup.end() && dit->second > 1) dupText = L"x" + std::to_wstring(dit->second);
 
+        std::wstring vendor = L"-";
+        std::wstring price = L"-";
+        auto lit = ledger.find(serial);
+        if (lit != ledger.end()) {
+            if (!lit->second.vendor.empty()) vendor = lit->second.vendor;
+            if (!lit->second.price.empty()) price = lit->second.price;
+        }
+
         std::wstring line;
         line += std::wstring(stamp) + L",";
         line += CsvEscape(d.platform) + L",";
@@ -578,12 +600,90 @@ std::size_t AppendArchive(const std::vector<Device>& devices,
         line += CsvEscape(i.battery) + L",";
         line += CsvEscape(i.activation) + L",";
         line += CsvEscape(dupText) + L",";
+        line += CsvEscape(vendor) + L",";
+        line += CsvEscape(price) + L",";
         line += CsvEscape(i.source) + L"\r\n";
         writeLine(line);
         ++rows;
     }
     fclose(f);
     return rows;
+}
+
+std::wstring LedgerPath() {
+    std::wstring archive = ArchivePath();
+    if (archive.empty()) return std::wstring();
+    std::wstring dir = archive.substr(0, archive.find_last_of(L'\\'));
+    return dir + L"\\ledger.csv";
+}
+
+std::map<std::wstring, LedgerEntry> LoadLedger() {
+    std::map<std::wstring, LedgerEntry> out;
+    std::wstring path = LedgerPath();
+    if (path.empty()) return out;
+
+    FILE* f = nullptr;
+    if (_wfopen_s(&f, path.c_str(), L"rb") != 0 || !f) return out;
+    std::string raw;
+    char buf[4096];
+    std::size_t got = 0;
+    while ((got = fread(buf, 1, sizeof(buf), f)) > 0) raw.append(buf, got);
+    fclose(f);
+    if (raw.empty()) return out;
+
+    std::wstring text = FromUtf8(raw);
+    if (!text.empty() && text[0] == 0xFEFF) text.erase(0, 1);
+
+    std::size_t pos = 0;
+    bool header = true;
+    while (pos < text.size()) {
+        std::size_t e = text.find(L'\n', pos);
+        std::wstring line = (e == std::wstring::npos) ? text.substr(pos) : text.substr(pos, e - pos);
+        pos = (e == std::wstring::npos) ? text.size() : e + 1;
+        if (!line.empty() && line.back() == L'\r') line.pop_back();
+        if (line.empty()) continue;
+        if (header) {
+            header = false;
+            continue;
+        }
+        auto cols = SplitCsvLine(line);
+        if (cols.size() < 5 || cols[0].empty()) continue;
+        LedgerEntry e2;
+        e2.vendor = cols[1];
+        e2.price = cols[2];
+        e2.note = cols[3];
+        e2.when = cols[4];
+        out[cols[0]] = e2;
+    }
+    return out;
+}
+
+bool SaveLedgerEntry(const std::wstring& serial, const LedgerEntry& entry) {
+    if (serial.empty()) return false;
+    std::wstring path = LedgerPath();
+    if (path.empty()) return false;
+
+    auto all = LoadLedger();
+    all[serial] = entry;
+
+    FILE* f = nullptr;
+    if (_wfopen_s(&f, path.c_str(), L"wb") != 0 || !f) return false;
+    auto writeLine = [&](const std::wstring& line) {
+        std::string utf8 = ToUtf8(line);
+        fwrite(utf8.data(), 1, utf8.size(), f);
+    };
+    writeLine(std::wstring(L"\xFEFF") + L"序列号,供应商,收机价,备注,更新时间\r\n");
+    for (const auto& kv : all) {
+        std::wstring line;
+        line += CsvEscape(kv.first) + L",";
+        line += CsvEscape(kv.second.vendor) + L",";
+        line += CsvEscape(kv.second.price) + L",";
+        line += CsvEscape(kv.second.note) + L",";
+        line += CsvEscape(kv.second.when) + L"\r\n";
+        writeLine(line);
+    }
+    fclose(f);
+    return true;
 }
 
 std::map<std::wstring, HistoryEntry> LoadHistory() {
