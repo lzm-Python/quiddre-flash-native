@@ -401,7 +401,8 @@ std::wstring CsvEscape(const std::wstring& s) {
 
 }  // namespace
 
-std::size_t WriteInspectionCsv(const std::wstring& path, const std::vector<Device>& devices) {
+std::size_t WriteInspectionCsv(const std::wstring& path, const std::vector<Device>& devices,
+                               const std::map<std::wstring, InspectInfo>* cache) {
     FILE* f = nullptr;
     if (_wfopen_s(&f, path.c_str(), L"wb") != 0 || !f) return 0;
 
@@ -413,7 +414,16 @@ std::size_t WriteInspectionCsv(const std::wstring& path, const std::vector<Devic
     std::size_t rows = 0;
     for (std::size_t i = 0; i < devices.size(); ++i) {
         const Device& d = devices[i];
-        InspectInfo info = d.platform == L"Apple" ? InspectApple(d.serial) : InspectPortable(d.name);
+        InspectInfo info;
+        bool hit = false;
+        if (cache) {
+            auto it = cache->find(d.key());
+            if (it != cache->end()) {
+                info = it->second;
+                hit = true;
+            }
+        }
+        if (!hit) info = d.platform == L"Apple" ? InspectApple(d.serial) : InspectPortable(d.name);
 
         std::wstring line;
         line += std::to_wstring(i + 1) + L",";
