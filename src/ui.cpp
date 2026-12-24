@@ -11,6 +11,7 @@
 
 #include <commdlg.h>
 
+#include <map>
 #include <string>
 #include <time.h>
 #include <vector>
@@ -89,6 +90,9 @@ InspectInfo g_info;
 std::wstring g_infoKey;
 bool g_infoDone = false;
 FirmwareReport g_firm;
+
+std::map<std::wstring, InspectInfo> g_cache;  // device key -> last reading
+std::map<std::wstring, int> g_dup;            // serial -> how many handsets share it
 
 void EnsureInspect();
 
@@ -257,16 +261,17 @@ D2D1_RECT_F DetailRect() {
     return R(left, top, g_width - th::MARGIN, bottom);
 }
 
-D2D1_RECT_F HeaderButton(int fromRight, float w = 96.0f) {
+D2D1_RECT_F HeaderButton(int fromRight, float w = 88.0f) {
     float h = 32.0f;
     float y = (th::HEADER_H - h) / 2.0f;
     float right = g_width - th::MARGIN - fromRight * (w + 8.0f);
     return R(right - w, y, right, y + h);
 }
 
-D2D1_RECT_F RescanRect() { return HeaderButton(0, 96.0f); }
-D2D1_RECT_F ExportRect() { return HeaderButton(1, 96.0f); }
-D2D1_RECT_F FirmwareRect() { return HeaderButton(2, 96.0f); }
+D2D1_RECT_F RescanRect() { return HeaderButton(0); }
+D2D1_RECT_F ExportRect() { return HeaderButton(1); }
+D2D1_RECT_F BatchRect() { return HeaderButton(2); }
+D2D1_RECT_F FirmwareRect() { return HeaderButton(3); }
 
 D2D1_COLOR_F PillTextColor(const std::wstring& mode) {
     if (mode == L"dfu" || mode == L"recovery" || mode == L"download") return th::col(th::OK_HEX);
@@ -357,21 +362,23 @@ void DrawHeader(ID2D1RenderTarget* rt, Pool& pool) {
 
     DrawLogo(rt, pool, th::MARGIN, (th::HEADER_H - 46.0f) / 2.0f, 46.0f);
 
-    Text(rt, pool, g_fonts.brand.get(), R(84, 16, g_width - 260, 44),
+    float btnLeft = FirmwareRect().left;
+    Text(rt, pool, g_fonts.brand.get(), R(84, 16, btnLeft - 20, 44),
          th::col(th::TEXT_HEX), APP_TITLE);
 
     std::wstring sub = APP_SUB;
-    Text(rt, pool, g_fonts.brandSub.get(), R(85, 46, g_width - 260, 64),
+    Text(rt, pool, g_fonts.brandSub.get(), R(85, 46, btnLeft - 20, 64),
          th::col(th::MUTED_HEX), sub);
 
     wchar_t count[64];
     if (g_devices.empty()) swprintf_s(count, L"未检测到设备");
     else swprintf_s(count, L"%zu 台设备在线", g_devices.size());
 
-    float btnX = FirmwareRect().left;
     float cw = TextWidth(count, 11.0f);
-    Text(rt, pool, g_fonts.brandSub.get(),
-         R(btnX - 14.0f - cw, 32, btnX - 14.0f, 50), th::col(th::MUTED_HEX), count);
+    if (btnLeft - 16.0f - cw > 84.0f) {
+        Text(rt, pool, g_fonts.brandSub.get(),
+             R(btnLeft - 16.0f - cw, 32, btnLeft - 16.0f, 50), th::col(th::MUTED_HEX), count);
+    }
 
     auto pillButton = [&](D2D1_RECT_F r, int id, const wchar_t* label) {
         bool hot = g_btnHover == id;
@@ -384,8 +391,18 @@ void DrawHeader(ID2D1RenderTarget* rt, Pool& pool) {
     };
 
     pillButton(RescanRect(), 0, L"重新扫描");
-    pillButton(ExportRect(), 1, L"导出验机表");
-    pillButton(FirmwareRect(), 2, L"固件包");
+    pillButton(ExportRect(), 1, L"导出表");
+    pillButton(BatchRect(), 2, L"批量验机");
+    pillButton(FirmwareRect(), 3, L"固件包");
+}
+
+float MiniPill(ID2D1RenderTarget* rt, Pool& pool, float x, float y, const std::wstring& text,
+               D2D1_COLOR_F fg, D2D1_COLOR_F bg) {
+    float w = TextWidth(text, 11.0f) + 14.0f;
+    D2D1_RECT_F pr = R(x, y, x + w, y + 20.0f);
+    FillRound(rt, pool, pr, 7.0f, bg);
+    Text(rt, pool, g_fonts.pill.get(), R(pr.left, pr.top + 4.0f, pr.right, pr.bottom), fg, text);
+    return x + w + 6.0f;
 }
 
 void DrawCard(ID2D1RenderTarget* rt, Pool& pool, D2D1_RECT_F r, const Device& d,
@@ -395,18 +412,57 @@ void DrawCard(ID2D1RenderTarget* rt, Pool& pool, D2D1_RECT_F r, const Device& d,
     StrokeRound(rt, pool, r, th::RADIUS,
                 selected ? th::col(th::ACCENT_HEX) : th::col(th::BORDER_HEX));
 
-    DrawBadge(rt, pool, r.left + 12.0f, r.top + 18.0f, d.platform);
-
-    Text(rt, pool, g_fonts.cardName.get(), R(r.left + 68.0f, r.top + 12.0f, r.right - 12.0f, r.top + 34.0f),
-         th::col(th::TEXT_HEX), d.name);
-    Text(rt, pool, g_fonts.cardDesc.get(), R(r.left + 68.0f, r.top + 36.0f, r.right - 100.0f, r.top + 54.0f),
-         th::col(th::MUTED_HEX), d.serial);
+    DrawBadge(rt, pool, r.left + 12.0f, r.top + 14.0f, d.platform);
 
     float pw = TextWidth(d.modeLabel, 11.0f) + 16.0f;
-    D2D1_RECT_F pill = R(r.right - 12.0f - pw, r.top + 30.0f, r.right - 12.0f, r.top + 50.0f);
+    D2D1_RECT_F pill = R(r.right - 10.0f - pw, r.top + 10.0f, r.right - 10.0f, r.top + 30.0f);
     FillRound(rt, pool, pill, 8.0f, PillBackColor(d.mode));
     Text(rt, pool, g_fonts.pill.get(), R(pill.left, pill.top + 5.0f, pill.right, pill.bottom),
          PillTextColor(d.mode), d.modeLabel);
+
+    Text(rt, pool, g_fonts.cardName.get(),
+         R(r.left + 68.0f, r.top + 9.0f, r.right - 22.0f - pw, r.top + 29.0f),
+         th::col(th::TEXT_HEX), d.name);
+
+    const InspectInfo* info = nullptr;
+    auto it = g_cache.find(d.key());
+    if (it != g_cache.end()) info = &it->second;
+
+    std::wstring model = info && !info->model.empty() ? info->model : d.model;
+    std::wstring firmware = info ? info->firmware : L"";
+    std::wstring line2 = model;
+    if (!firmware.empty()) line2 += (line2.empty() ? L"" : L"  ·  ") + firmware;
+    if (line2.empty()) line2 = L"—";
+
+    Text(rt, pool, g_fonts.cardDesc.get(),
+         R(r.left + 68.0f, r.top + 31.0f, r.right - 14.0f, r.top + 47.0f),
+         th::col(th::MUTED_HEX), line2);
+
+    std::wstring serial = info && !info->serial.empty() ? info->serial : d.serial;
+    Text(rt, pool, g_fonts.mono.get(),
+         R(r.left + 68.0f, r.top + 49.0f, r.right - 14.0f, r.top + 65.0f),
+         th::col(th::MUTED_HEX), serial);
+
+    float x = r.left + 68.0f;
+    float y = r.top + 70.0f;
+
+    if (!serial.empty()) {
+        auto dupIt = g_dup.find(serial);
+        if (dupIt != g_dup.end() && dupIt->second > 1) {
+            x = MiniPill(rt, pool, x, y, L"序列号重复", th::col(th::DANGER_HEX),
+                         th::col(th::DANGER_HEX, 0.16f));
+        }
+    }
+    if (info && !info->battery.empty()) {
+        x = MiniPill(rt, pool, x, y, L"电量 " + info->battery, th::col(th::TEXT_HEX),
+                     th::col(th::SURFACE3_HEX));
+    }
+    if (info && !info->activation.empty()) {
+        bool active = info->activation == L"Activated";
+        std::wstring label = active ? L"已激活" : info->activation;
+        x = MiniPill(rt, pool, x, y, label, active ? th::col(th::OK_HEX) : th::col(th::WARN_HEX),
+                     active ? th::col(th::OK_HEX, 0.16f) : th::col(th::WARN_HEX, 0.16f));
+    }
 }
 
 void DrawList(ID2D1RenderTarget* rt, Pool& pool) {
@@ -563,7 +619,7 @@ void DrawFooter(ID2D1RenderTarget* rt, Pool& pool) {
     Text(rt, pool, g_fonts.status.get(), R(th::MARGIN + 4, top + 9, g_width / 2, top + 28),
          th::col(th::MUTED_HEX), g_status);
 
-    std::wstring version = L"Quiddre Flash 1.1.0";
+    std::wstring version = L"Quiddre Flash 1.2.0";
     float vw = TextWidth(version, 11.0f);
     Text(rt, pool, g_fonts.status.get(), R(g_width - 24 - vw, top + 9, g_width - 24, top + 28),
          th::col(th::MUTED_HEX), version);
@@ -607,11 +663,70 @@ void EnsureInspect() {
     g_info = InspectInfo{};
     if (!dev) return;
 
+    auto it = g_cache.find(key);
+    if (it != g_cache.end()) {
+        g_info = it->second;
+        return;
+    }
+
     if (dev->mode != L"normal") {
         g_info.source = L"低层模式下不可读，正常模式才可";
         return;
     }
     g_info = dev->platform == L"Apple" ? InspectApple(dev->serial) : InspectPortable(dev->name);
+}
+
+// One pass over every handset: read once, cache, then flag shared serials.
+void DoBatch() {
+    if (g_devices.empty()) {
+        g_status = L"没有设备可验";
+        InvalidateRect(g_hwnd, nullptr, FALSE);
+        return;
+    }
+
+    g_cache.clear();
+    g_dup.clear();
+    std::size_t read = 0;
+
+    for (std::size_t i = 0; i < g_devices.size(); ++i) {
+        const Device& d = g_devices[i];
+        wchar_t msg[192];
+        swprintf_s(msg, L"正在读取 %zu/%zu · %ls", i + 1, g_devices.size(), d.name.c_str());
+        g_status = msg;
+        InvalidateRect(g_hwnd, nullptr, FALSE);
+        UpdateWindow(g_hwnd);
+
+        InspectInfo info;
+        if (d.mode != L"normal") {
+            info.source = L"低层模式下不可读";
+        } else {
+            info = d.platform == L"Apple" ? InspectApple(d.serial) : InspectPortable(d.name);
+        }
+        if (info.ok) ++read;
+        g_cache[d.key()] = info;
+    }
+
+    for (const auto& d : g_devices) {
+        auto it = g_cache.find(d.key());
+        if (it == g_cache.end()) continue;
+        std::wstring s = it->second.serial.empty() ? d.serial : it->second.serial;
+        if (!s.empty()) g_dup[s] += 1;
+    }
+
+    std::size_t groups = 0;
+    for (const auto& kv : g_dup) {
+        if (kv.second > 1) ++groups;
+    }
+
+    wchar_t done[192];
+    if (groups > 0) {
+        swprintf_s(done, L"验机完成 · %zu 台读到信息 · %zu 组序列号重复", read, groups);
+    } else {
+        swprintf_s(done, L"验机完成 · %zu 台读到信息", read);
+    }
+    g_status = done;
+    g_infoDone = false;
+    InvalidateRect(g_hwnd, nullptr, FALSE);
 }
 
 void DoExport() {
@@ -641,7 +756,7 @@ void DoExport() {
     InvalidateRect(g_hwnd, nullptr, FALSE);
     UpdateWindow(g_hwnd);
 
-    std::size_t rows = WriteInspectionCsv(path, g_devices);
+    std::size_t rows = WriteInspectionCsv(path, g_devices, &g_cache);
     if (rows == 0) {
         g_status = L"导出失败";
     } else {
@@ -792,7 +907,8 @@ void MouseMove(HWND hwnd, int px, int py) {
     int btn = -1;
     if (hit(RescanRect())) btn = 0;
     else if (hit(ExportRect())) btn = 1;
-    else if (hit(FirmwareRect())) btn = 2;
+    else if (hit(BatchRect())) btn = 2;
+    else if (hit(FirmwareRect())) btn = 3;
     if (btn != g_btnHover) {
         g_btnHover = btn;
         InvalidateRect(g_hwnd, nullptr, FALSE);
@@ -842,6 +958,13 @@ void LeftDown(HWND hwnd, int px, int py) {
         return;
     }
 
+    D2D1_RECT_F batchBtn = BatchRect();
+    if (x >= batchBtn.left && x <= batchBtn.right && y >= batchBtn.top &&
+        y <= batchBtn.bottom) {
+        DoBatch();
+        return;
+    }
+
     D2D1_RECT_F fwBtn = FirmwareRect();
     if (x >= fwBtn.left && x <= fwBtn.right && y >= fwBtn.top && y <= fwBtn.bottom) {
         DoPickFirmware();
@@ -870,3 +993,4 @@ void Wheel(HWND hwnd, int delta) {
 }
 
 }  // namespace ui
+
