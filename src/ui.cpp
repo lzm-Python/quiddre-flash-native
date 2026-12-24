@@ -493,7 +493,40 @@ float DrawRow(ID2D1RenderTarget* rt, Pool& pool, float x, float y, float width,
          th::col(th::MUTED_HEX), label);
     Text(rt, pool, mono ? g_fonts.mono.get() : g_fonts.fieldValue.get(),
          R(x + 120.0f, y, x + width, y + 20.0f), th::col(th::TEXT_HEX), value);
-    return y + 22.0f;
+    return y + 21.0f;
+}
+
+// Does the picked bundle belong to the handset on screen?
+std::wstring MatchNote(const Device* dev, bool& bad, bool& unknown) {
+    bad = false;
+    unknown = false;
+
+    std::wstring target;
+    if (!g_info.model.empty()) target = g_info.model;
+    else if (dev && !dev->model.empty()) target = dev->model;
+
+    if (target.empty()) {
+        unknown = true;
+        return L"设备型号未知，无法比对";
+    }
+    if (g_firm.models.empty()) {
+        unknown = true;
+        return L"包里没有型号信息";
+    }
+    for (const auto& m : g_firm.models) {
+        if (m == target || m.find(target) != std::wstring::npos ||
+            target.find(m) != std::wstring::npos) {
+            return L"型号匹配 " + m;
+        }
+    }
+
+    std::wstring all;
+    for (const auto& m : g_firm.models) {
+        if (!all.empty()) all += L" / ";
+        all += m;
+    }
+    bad = true;
+    return L"型号不符，包是 " + all;
 }
 
 void DrawDetail(ID2D1RenderTarget* rt, Pool& pool) {
@@ -536,9 +569,9 @@ void DrawDetail(ID2D1RenderTarget* rt, Pool& pool) {
     auto section = [&](const wchar_t* name) {
         Text(rt, pool, g_fonts.section.get(), R(x, y, x + width, y + 18),
              th::col(th::MUTED_HEX), name);
-        y += 22.0f;
+        y += 19.0f;
         Hairline(rt, pool, x, x + width, y);
-        y += 10.0f;
+        y += 8.0f;
     };
 
     section(L"基本信息");
@@ -574,11 +607,10 @@ void DrawDetail(ID2D1RenderTarget* rt, Pool& pool) {
     else if (dev->mode == L"download") note = L"设备处于 Download 模式，可直接进入固件刷写流程。";
     else note = L"正常模式仅可读取信息，刷机需先进入低层模式。";
 
-    Text(rt, pool, g_fonts.hintLeft.get(), R(x, y + 6, x + width, y + 52),
+    Text(rt, pool, g_fonts.hintLeft.get(), R(x, y + 4, x + width, y + 32),
          th::col(th::MUTED_HEX), note);
 
-    y += 56.0f;
-    y += 10.0f;
+    y += 34.0f;
     section(L"验机信息");
 
     auto pick = [](const std::wstring& v) -> std::wstring { return v.empty() ? L"—" : v; };
@@ -602,10 +634,13 @@ void DrawDetail(ID2D1RenderTarget* rt, Pool& pool) {
         Text(rt, pool, g_fonts.fieldValue.get(),
              R(bar.left + 12.0f, bar.top + 6.0f, bar.right - 12.0f, bar.top + 24.0f),
              th::col(th::TEXT_HEX), top);
-        std::wstring hash = L"SHA256 " + g_firm.sha256.substr(0, 32) + L"…";
-        Text(rt, pool, g_fonts.mono.get(),
-             R(bar.left + 12.0f, bar.top + 24.0f, bar.right - 12.0f, bar.bottom),
-             th::col(th::MUTED_HEX), hash);
+        bool bad = false, unknown = false;
+        std::wstring note = MatchNote(dev, bad, unknown);
+        std::wstring line2 = note + L"　SHA256 " + g_firm.sha256.substr(0, 12);
+        D2D1_COLOR_F tone = bad ? th::col(th::WARN_HEX)
+                                : unknown ? th::col(th::MUTED_HEX) : th::col(th::OK_HEX);
+        Text(rt, pool, g_fonts.fieldValue.get(),
+             R(bar.left + 12.0f, bar.top + 24.0f, bar.right - 12.0f, bar.bottom), tone, line2);
     }
 
     rt->PopAxisAlignedClip();
@@ -619,7 +654,7 @@ void DrawFooter(ID2D1RenderTarget* rt, Pool& pool) {
     Text(rt, pool, g_fonts.status.get(), R(th::MARGIN + 4, top + 9, g_width / 2, top + 28),
          th::col(th::MUTED_HEX), g_status);
 
-    std::wstring version = L"Quiddre Flash 1.2.0";
+    std::wstring version = L"Quiddre Flash 1.3.0";
     float vw = TextWidth(version, 11.0f);
     Text(rt, pool, g_fonts.status.get(), R(g_width - 24 - vw, top + 9, g_width - 24, top + 28),
          th::col(th::MUTED_HEX), version);
@@ -756,7 +791,7 @@ void DoExport() {
     InvalidateRect(g_hwnd, nullptr, FALSE);
     UpdateWindow(g_hwnd);
 
-    std::size_t rows = WriteInspectionCsv(path, g_devices, &g_cache);
+    std::size_t rows = WriteInspectionCsv(path, g_devices, &g_cache, &g_dup);
     if (rows == 0) {
         g_status = L"导出失败";
     } else {
@@ -854,6 +889,7 @@ bool RebuildTarget(HWND hwnd) {
 }
 
 void Refresh(HWND hwnd, bool force) {
+
     std::vector<Device> devices = ClassifyDevices(EnumerateUsbNodes());
     std::wstring sig = DeviceSignature(devices);
 
@@ -993,4 +1029,5 @@ void Wheel(HWND hwnd, int delta) {
 }
 
 }  // namespace ui
+
 
