@@ -402,13 +402,14 @@ std::wstring CsvEscape(const std::wstring& s) {
 }  // namespace
 
 std::size_t WriteInspectionCsv(const std::wstring& path, const std::vector<Device>& devices,
-                               const std::map<std::wstring, InspectInfo>* cache) {
+                               const std::map<std::wstring, InspectInfo>* cache,
+                               const std::map<std::wstring, int>* dup) {
     FILE* f = nullptr;
     if (_wfopen_s(&f, path.c_str(), L"wb") != 0 || !f) return 0;
 
     std::string head =
         "\xEF\xBB\xBF"
-        "序号,平台,设备名称,模式,型号,序列号,固件,电量,激活状态,VID,PID,数据来源\r\n";
+        "序号,平台,设备名称,模式,型号,序列号,固件,电量,激活状态,重复,VID,PID,数据来源\r\n";
     fwrite(head.data(), 1, head.size(), f);
 
     std::size_t rows = 0;
@@ -425,16 +426,27 @@ std::size_t WriteInspectionCsv(const std::wstring& path, const std::vector<Devic
         }
         if (!hit) info = d.platform == L"Apple" ? InspectApple(d.serial) : InspectPortable(d.name);
 
+        std::wstring serial = info.serial.empty() ? d.serial : info.serial;
+
+        std::wstring dupFlag = L"-";
+        if (dup && !serial.empty()) {
+            auto it = dup->find(serial);
+            if (it != dup->end() && it->second > 1) {
+                dupFlag = L"重复 x" + std::to_wstring(it->second);
+            }
+        }
+
         std::wstring line;
         line += std::to_wstring(i + 1) + L",";
         line += CsvEscape(d.platform) + L",";
         line += CsvEscape(d.name) + L",";
         line += CsvEscape(d.modeLabel) + L",";
         line += CsvEscape(info.model.empty() ? d.model : info.model) + L",";
-        line += CsvEscape(info.serial.empty() ? d.serial : info.serial) + L",";
+        line += CsvEscape(serial) + L",";
         line += CsvEscape(info.firmware) + L",";
         line += CsvEscape(info.battery) + L",";
         line += CsvEscape(info.activation) + L",";
+        line += CsvEscape(dupFlag) + L",";
         wchar_t hex[32];
         swprintf_s(hex, L"%04X,%04X,", d.vid, d.pid);
         line += hex;
