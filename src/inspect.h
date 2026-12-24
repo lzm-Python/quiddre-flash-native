@@ -1,0 +1,34 @@
+#pragma once
+
+// Inspection layer: pull readable facts from a handset.
+//
+// Apple : usbmuxd (local TCP 27015) -> lockdownd 62078 -> GetValue.
+//         Only unencrypted pairs are attempted; anything that needs a
+//         trusted pairing simply reports that fact instead of guessing.
+// Samsung: Windows Portable Devices (MTP), which already has a driver.
+
+#include <string>
+#include <vector>
+
+struct Device;
+
+struct InspectInfo {
+    bool ok = false;
+    std::wstring model;
+    std::wstring vendor;
+    std::wstring firmware;
+    std::wstring serial;
+    std::wstring storage;
+    std::wstring battery;
+    std::wstring activation;
+    std::wstring source;
+};
+
+// `udid` is the USB serial seen by SetupAPI; used to pick the right usbmux entry.
+InspectInfo InspectApple(const std::wstring& udid);
+
+// `hint` is the friendly name; used to pick the matching MTP device.
+InspectInfo InspectPortable(const std::wstring& hint);
+
+// Write one CSV row per device. Returns the byte count, 0 on failure.
+std::size_t WriteInspectionCsv(const std::wstring& path, const std::vector<Device>& devices);
