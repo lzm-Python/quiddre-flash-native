@@ -61,7 +61,7 @@ cl /nologo /O2 /MT /GL /std:c++20 /utf-8 /EHsc /W3 /DUNICODE /D_UNICODE ^
    /link /SUBSYSTEM:WINDOWS /ENTRY:wWinMainCRTStartup ^
    /OPT:REF /OPT:ICF /LTCG ^
    d2d1.lib dwrite.lib setupapi.lib dwmapi.lib user32.lib gdi32.lib ole32.lib ^
-   comdlg32.lib bcrypt.lib ws2_32.lib PortableDeviceGuids.lib
+   comdlg32.lib bcrypt.lib ws2_32.lib shell32.lib PortableDeviceGuids.lib
 exit /b %errorlevel%
 "@
 
