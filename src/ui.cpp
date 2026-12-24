@@ -10,6 +10,7 @@
 #include <windows.h>
 
 #include <commdlg.h>
+#include <shellapi.h>
 
 #include <map>
 #include <string>
@@ -93,6 +94,7 @@ FirmwareReport g_firm;
 
 std::map<std::wstring, InspectInfo> g_cache;  // device key -> last reading
 std::map<std::wstring, int> g_dup;            // serial -> how many handsets share it
+std::map<std::wstring, HistoryEntry> g_history;  // serial -> past sightings
 
 void EnsureInspect();
 
@@ -272,6 +274,7 @@ D2D1_RECT_F RescanRect() { return HeaderButton(0); }
 D2D1_RECT_F ExportRect() { return HeaderButton(1); }
 D2D1_RECT_F BatchRect() { return HeaderButton(2); }
 D2D1_RECT_F FirmwareRect() { return HeaderButton(3); }
+D2D1_RECT_F ArchiveRect() { return HeaderButton(4); }
 
 D2D1_COLOR_F PillTextColor(const std::wstring& mode) {
     if (mode == L"dfu" || mode == L"recovery" || mode == L"download") return th::col(th::OK_HEX);
@@ -362,7 +365,7 @@ void DrawHeader(ID2D1RenderTarget* rt, Pool& pool) {
 
     DrawLogo(rt, pool, th::MARGIN, (th::HEADER_H - 46.0f) / 2.0f, 46.0f);
 
-    float btnLeft = FirmwareRect().left;
+    float btnLeft = ArchiveRect().left;
     Text(rt, pool, g_fonts.brand.get(), R(84, 16, btnLeft - 20, 44),
          th::col(th::TEXT_HEX), APP_TITLE);
 
@@ -394,6 +397,7 @@ void DrawHeader(ID2D1RenderTarget* rt, Pool& pool) {
     pillButton(ExportRect(), 1, L"导出表");
     pillButton(BatchRect(), 2, L"批量验机");
     pillButton(FirmwareRect(), 3, L"固件包");
+    pillButton(ArchiveRect(), 4, L"档案");
 }
 
 float MiniPill(ID2D1RenderTarget* rt, Pool& pool, float x, float y, const std::wstring& text,
@@ -622,6 +626,21 @@ void DrawDetail(ID2D1RenderTarget* rt, Pool& pool) {
     y = DrawRow(rt, pool, x, y, width, L"激活状态", pick(g_info.activation));
     y = DrawRow(rt, pool, x, y, width, L"读取来源", pick(g_info.source));
 
+    {
+        std::wstring serial = g_info.serial.empty() ? dev->serial : g_info.serial;
+        std::wstring hist = L"—";
+        if (!serial.empty()) {
+            auto hit = g_history.find(serial);
+            if (hit == g_history.end()) {
+                hist = L"首次出现";
+            } else {
+                hist = L"档案 " + std::to_wstring(hit->second.count) + L" 次 · 最近 " +
+                       hit->second.last.substr(0, 10);
+            }
+        }
+        y = DrawRow(rt, pool, x, y, width, L"历史", hist, true);
+    }
+
     if (g_firm.ok) {
         D2D1_RECT_F bar = R(panel.left + 14.0f, panel.bottom - 58.0f,
                             panel.right - 14.0f, panel.bottom - 14.0f);
@@ -654,7 +673,7 @@ void DrawFooter(ID2D1RenderTarget* rt, Pool& pool) {
     Text(rt, pool, g_fonts.status.get(), R(th::MARGIN + 4, top + 9, g_width / 2, top + 28),
          th::col(th::MUTED_HEX), g_status);
 
-    std::wstring version = L"Quiddre Flash 1.3.0";
+    std::wstring version = L"Quiddre Flash 1.4.0";
     float vw = TextWidth(version, 11.0f);
     Text(rt, pool, g_fonts.status.get(), R(g_width - 24 - vw, top + 9, g_width - 24, top + 28),
          th::col(th::MUTED_HEX), version);
@@ -761,6 +780,10 @@ void DoBatch() {
     }
     g_status = done;
     g_infoDone = false;
+
+    AppendArchive(g_devices, g_cache, g_dup);
+    g_history = LoadHistory();
+
     InvalidateRect(g_hwnd, nullptr, FALSE);
 }
 
@@ -889,6 +912,12 @@ bool RebuildTarget(HWND hwnd) {
 }
 
 void Refresh(HWND hwnd, bool force) {
+    static bool histLoaded = false;
+    if (!histLoaded) {
+        histLoaded = true;
+        g_history = LoadHistory();
+    }
+
 
     std::vector<Device> devices = ClassifyDevices(EnumerateUsbNodes());
     std::wstring sig = DeviceSignature(devices);
@@ -945,6 +974,7 @@ void MouseMove(HWND hwnd, int px, int py) {
     else if (hit(ExportRect())) btn = 1;
     else if (hit(BatchRect())) btn = 2;
     else if (hit(FirmwareRect())) btn = 3;
+    else if (hit(ArchiveRect())) btn = 4;
     if (btn != g_btnHover) {
         g_btnHover = btn;
         InvalidateRect(g_hwnd, nullptr, FALSE);
@@ -1004,6 +1034,23 @@ void LeftDown(HWND hwnd, int px, int py) {
     D2D1_RECT_F fwBtn = FirmwareRect();
     if (x >= fwBtn.left && x <= fwBtn.right && y >= fwBtn.top && y <= fwBtn.bottom) {
         DoPickFirmware();
+        return;
+    }
+
+    D2D1_RECT_F arcBtn = ArchiveRect();
+    if (x >= arcBtn.left && x <= arcBtn.right && y >= arcBtn.top && y <= arcBtn.bottom) {
+        std::wstring path = ArchivePath();
+        if (path.empty()) {
+            g_status = L"档案目录不可用";
+        } else {
+            if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
+                std::vector<Device> none;
+                AppendArchive(none, g_cache, g_dup);
+            }
+            ShellExecuteW(nullptr, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            g_status = L"已打开验机档案";
+        }
+        InvalidateRect(hwnd, nullptr, FALSE);
         return;
     }
 
