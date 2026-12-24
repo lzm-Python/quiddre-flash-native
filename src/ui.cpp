@@ -1,13 +1,18 @@
 #include "ui.h"
 
 #include "device.h"
+#include "firmware.h"
+#include "inspect.h"
 #include "theme.h"
 
 #include <d2d1.h>
 #include <dwrite.h>
 #include <windows.h>
 
+#include <commdlg.h>
+
 #include <string>
+#include <time.h>
 #include <vector>
 
 namespace {
@@ -78,7 +83,14 @@ float g_height = 760.0f;
 float g_scroll = 0.0f;
 float g_maxScroll = 0.0f;
 int g_hover = -1;
-bool g_buttonHover = false;
+int g_btnHover = -1;
+
+InspectInfo g_info;
+std::wstring g_infoKey;
+bool g_infoDone = false;
+FirmwareReport g_firm;
+
+void EnsureInspect();
 
 constexpr wchar_t APP_TITLE[] = L"Quiddre Flash";
 constexpr wchar_t APP_SUB[] = L"iOS & Samsung 设备工具";
@@ -245,12 +257,16 @@ D2D1_RECT_F DetailRect() {
     return R(left, top, g_width - th::MARGIN, bottom);
 }
 
-D2D1_RECT_F RescanRect() {
-    float w = 96.0f;
+D2D1_RECT_F HeaderButton(int fromRight, float w = 96.0f) {
     float h = 32.0f;
     float y = (th::HEADER_H - h) / 2.0f;
-    return R(g_width - th::MARGIN - w, y, g_width - th::MARGIN, y + h);
+    float right = g_width - th::MARGIN - fromRight * (w + 8.0f);
+    return R(right - w, y, right, y + h);
 }
+
+D2D1_RECT_F RescanRect() { return HeaderButton(0, 96.0f); }
+D2D1_RECT_F ExportRect() { return HeaderButton(1, 96.0f); }
+D2D1_RECT_F FirmwareRect() { return HeaderButton(2, 96.0f); }
 
 D2D1_COLOR_F PillTextColor(const std::wstring& mode) {
     if (mode == L"dfu" || mode == L"recovery" || mode == L"download") return th::col(th::OK_HEX);
@@ -352,17 +368,24 @@ void DrawHeader(ID2D1RenderTarget* rt, Pool& pool) {
     if (g_devices.empty()) swprintf_s(count, L"未检测到设备");
     else swprintf_s(count, L"%zu 台设备在线", g_devices.size());
 
-    float btnX = RescanRect().left;
+    float btnX = FirmwareRect().left;
     float cw = TextWidth(count, 11.0f);
     Text(rt, pool, g_fonts.brandSub.get(),
-         R(btnX - 16.0f - cw, 32, btnX - 16.0f, 50), th::col(th::MUTED_HEX), count);
+         R(btnX - 14.0f - cw, 32, btnX - 14.0f, 50), th::col(th::MUTED_HEX), count);
 
-    D2D1_RECT_F btn = RescanRect();
-    D2D1_COLOR_F btnBg = g_buttonHover ? th::col(th::SURFACE2_HEX) : th::col(th::SURFACE2_HEX, 0.85f);
-    FillRound(rt, pool, btn, 8.0f, btnBg);
-    StrokeRound(rt, pool, btn, 8.0f, g_buttonHover ? th::col(th::ACCENT_HEX) : th::col(th::BORDER_HEX));
-    Text(rt, pool, g_fonts.pill.get(), R(btn.left, btn.top + 9, btn.right, btn.bottom),
-         th::col(th::TEXT_HEX), L"重新扫描");
+    auto pillButton = [&](D2D1_RECT_F r, int id, const wchar_t* label) {
+        bool hot = g_btnHover == id;
+        FillRound(rt, pool, r, 8.0f,
+                  hot ? th::col(th::SURFACE2_HEX) : th::col(th::SURFACE2_HEX, 0.85f));
+        StrokeRound(rt, pool, r, 8.0f,
+                    hot ? th::col(th::ACCENT_HEX) : th::col(th::BORDER_HEX));
+        Text(rt, pool, g_fonts.pill.get(), R(r.left, r.top + 9.0f, r.right, r.bottom),
+             th::col(th::TEXT_HEX), label);
+    };
+
+    pillButton(RescanRect(), 0, L"重新扫描");
+    pillButton(ExportRect(), 1, L"导出验机表");
+    pillButton(FirmwareRect(), 2, L"固件包");
 }
 
 void DrawCard(ID2D1RenderTarget* rt, Pool& pool, D2D1_RECT_F r, const Device& d,
@@ -498,6 +521,37 @@ void DrawDetail(ID2D1RenderTarget* rt, Pool& pool) {
     Text(rt, pool, g_fonts.hintLeft.get(), R(x, y + 6, x + width, y + 52),
          th::col(th::MUTED_HEX), note);
 
+    y += 56.0f;
+    y += 10.0f;
+    section(L"验机信息");
+
+    auto pick = [](const std::wstring& v) -> std::wstring { return v.empty() ? L"—" : v; };
+    y = DrawRow(rt, pool, x, y, width, L"型号", pick(g_info.model), true);
+    y = DrawRow(rt, pool, x, y, width, L"序列号",
+                pick(g_info.serial.empty() ? dev->serial : g_info.serial), true);
+    y = DrawRow(rt, pool, x, y, width, L"固件版本", pick(g_info.firmware), true);
+    y = DrawRow(rt, pool, x, y, width, L"电量", pick(g_info.battery));
+    y = DrawRow(rt, pool, x, y, width, L"激活状态", pick(g_info.activation));
+    y = DrawRow(rt, pool, x, y, width, L"读取来源", pick(g_info.source));
+
+    if (g_firm.ok) {
+        D2D1_RECT_F bar = R(panel.left + 14.0f, panel.bottom - 58.0f,
+                            panel.right - 14.0f, panel.bottom - 14.0f);
+        FillRound(rt, pool, bar, 8.0f, th::col(th::SURFACE2_HEX));
+        StrokeRound(rt, pool, bar, 8.0f, th::col(th::ACCENT_HEX, 0.55f));
+
+        wchar_t size[64];
+        swprintf_s(size, L"%.1f MB", (double)g_firm.size / 1048576.0);
+        std::wstring top = g_firm.kind + L"　" + size + L"　" + g_firm.verdict;
+        Text(rt, pool, g_fonts.fieldValue.get(),
+             R(bar.left + 12.0f, bar.top + 6.0f, bar.right - 12.0f, bar.top + 24.0f),
+             th::col(th::TEXT_HEX), top);
+        std::wstring hash = L"SHA256 " + g_firm.sha256.substr(0, 32) + L"…";
+        Text(rt, pool, g_fonts.mono.get(),
+             R(bar.left + 12.0f, bar.top + 24.0f, bar.right - 12.0f, bar.bottom),
+             th::col(th::MUTED_HEX), hash);
+    }
+
     rt->PopAxisAlignedClip();
 }
 
@@ -509,21 +563,17 @@ void DrawFooter(ID2D1RenderTarget* rt, Pool& pool) {
     Text(rt, pool, g_fonts.status.get(), R(th::MARGIN + 4, top + 9, g_width / 2, top + 28),
          th::col(th::MUTED_HEX), g_status);
 
-    std::wstring version = L"Quiddre Flash 1.0.0";
+    std::wstring version = L"Quiddre Flash 1.1.0";
     float vw = TextWidth(version, 11.0f);
-    Text(rt, pool, g_fonts.status.get(), R(g_width - 24 - vw, top + 4, g_width - 24, top + 18),
+    Text(rt, pool, g_fonts.status.get(), R(g_width - 24 - vw, top + 9, g_width - 24, top + 28),
          th::col(th::MUTED_HEX), version);
-
-    Text(rt, pool, g_fonts.status.get(), R(24, top + 20, g_width - 24, top + 33),
-         th::col(th::MUTED_HEX), L"© 2026 Quiddre (LZM). All Rights Reserved.");
-    Text(rt, pool, g_fonts.status.get(), R(24, top + 33, g_width - 24, top + 46),
-         th::col(th::MUTED_HEX), L"本软件为 Quiddre 生态系统的一部分，遵循开源协议，30年不闭源。");
 }
 
 void DrawAll() {
     if (!EnsureTarget()) return;
 
     SyncMetrics();
+    EnsureInspect();
     g_rt->BeginDraw();
     g_rt->SetTransform(D2D1_MATRIX_3X2_F{1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f});
 
@@ -537,6 +587,90 @@ void DrawAll() {
 
     HRESULT hr = g_rt->EndDraw();
     if (hr == D2DERR_RECREATE_TARGET) DiscardTarget();
+}
+
+const Device* SelectedDevice() {
+    for (const auto& d : g_devices) {
+        if (d.key() == g_selected) return &d;
+    }
+    return nullptr;
+}
+
+// Runs once per selection: reading a handset costs a few hundred milliseconds.
+void EnsureInspect() {
+    const Device* dev = SelectedDevice();
+    std::wstring key = dev ? dev->key() : L"";
+    if (g_infoDone && key == g_infoKey) return;
+
+    g_infoKey = key;
+    g_infoDone = true;
+    g_info = InspectInfo{};
+    if (!dev) return;
+
+    if (dev->mode != L"normal") {
+        g_info.source = L"低层模式下不可读，正常模式才可";
+        return;
+    }
+    g_info = dev->platform == L"Apple" ? InspectApple(dev->serial) : InspectPortable(dev->name);
+}
+
+void DoExport() {
+    if (g_devices.empty()) {
+        g_status = L"没有可导出的设备";
+        InvalidateRect(g_hwnd, nullptr, FALSE);
+        return;
+    }
+
+    SYSTEMTIME st{};
+    GetLocalTime(&st);
+    wchar_t path[MAX_PATH] = L"";
+    swprintf_s(path, L"QuiddreFlash_验机表_%04d%02d%02d_%02d%02d.csv", st.wYear, st.wMonth,
+               st.wDay, st.wHour, st.wMinute);
+
+    OPENFILENAMEW ofn{};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = g_hwnd;
+    ofn.lpstrFilter = L"CSV 表格 (*.csv)\0*.csv\0";
+    ofn.lpstrFile = path;
+    ofn.nMaxFile = MAX_PATH;
+    ofn.lpstrDefExt = L"csv";
+    ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
+    if (!GetSaveFileNameW(&ofn)) return;
+
+    g_status = L"正在读取设备信息…";
+    InvalidateRect(g_hwnd, nullptr, FALSE);
+    UpdateWindow(g_hwnd);
+
+    std::size_t rows = WriteInspectionCsv(path, g_devices);
+    if (rows == 0) {
+        g_status = L"导出失败";
+    } else {
+        wchar_t msg[128];
+        swprintf_s(msg, L"已导出 %zu 台设备的验机表", rows);
+        g_status = msg;
+    }
+    InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+
+void DoPickFirmware() {
+    wchar_t path[MAX_PATH] = L"";
+    OPENFILENAMEW ofn{};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = g_hwnd;
+    ofn.lpstrFilter =
+        L"固件包 (*.tar.md5;*.tar;*.ipsw;*.zip)\0*.tar.md5;*.tar;*.ipsw;*.zip\0所有文件 (*.*)\0*.*\0";
+    ofn.lpstrFile = path;
+    ofn.nMaxFile = MAX_PATH;
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+    if (!GetOpenFileNameW(&ofn)) return;
+
+    g_status = L"正在校验固件包…";
+    InvalidateRect(g_hwnd, nullptr, FALSE);
+    UpdateWindow(g_hwnd);
+
+    g_firm = InspectFirmware(path);
+    g_status = g_firm.kind + L" · " + g_firm.verdict;
+    InvalidateRect(g_hwnd, nullptr, FALSE);
 }
 
 void ClampScroll() {
@@ -652,10 +786,15 @@ void MouseMove(HWND hwnd, int px, int py) {
     float x = px * 96.0f / dpi;
     float y = py * 96.0f / dpi;
 
-    D2D1_RECT_F btn = RescanRect();
-    bool overBtn = x >= btn.left && x <= btn.right && y >= btn.top && y <= btn.bottom;
-    if (overBtn != g_buttonHover) {
-        g_buttonHover = overBtn;
+    auto hit = [&](D2D1_RECT_F r) {
+        return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+    };
+    int btn = -1;
+    if (hit(RescanRect())) btn = 0;
+    else if (hit(ExportRect())) btn = 1;
+    else if (hit(FirmwareRect())) btn = 2;
+    if (btn != g_btnHover) {
+        g_btnHover = btn;
         InvalidateRect(g_hwnd, nullptr, FALSE);
     }
 
@@ -677,9 +816,9 @@ void MouseMove(HWND hwnd, int px, int py) {
 }
 
 void MouseLeave(HWND hwnd) {
-    if (g_hover != -1 || g_buttonHover) {
+    if (g_hover != -1 || g_btnHover != -1) {
         g_hover = -1;
-        g_buttonHover = false;
+        g_btnHover = -1;
         InvalidateRect(hwnd, nullptr, FALSE);
     }
 }
@@ -689,9 +828,23 @@ void LeftDown(HWND hwnd, int px, int py) {
     float x = px * 96.0f / dpi;
     float y = py * 96.0f / dpi;
 
-    D2D1_RECT_F btn = RescanRect();
-    if (x >= btn.left && x <= btn.right && y >= btn.top && y <= btn.bottom) {
+    D2D1_RECT_F rescan = RescanRect();
+    if (x >= rescan.left && x <= rescan.right && y >= rescan.top && y <= rescan.bottom) {
+        g_infoDone = false;
         Refresh(hwnd, true);
+        return;
+    }
+
+    D2D1_RECT_F exportBtn = ExportRect();
+    if (x >= exportBtn.left && x <= exportBtn.right && y >= exportBtn.top &&
+        y <= exportBtn.bottom) {
+        DoExport();
+        return;
+    }
+
+    D2D1_RECT_F fwBtn = FirmwareRect();
+    if (x >= fwBtn.left && x <= fwBtn.right && y >= fwBtn.top && y <= fwBtn.bottom) {
+        DoPickFirmware();
         return;
     }
 
