@@ -1,12 +1,12 @@
 # Quiddre Flash（原生版）
 
-iOS 与 Samsung 设备识器 + 验机工具，Windows 原生实现。控件层是 Win32 + Direct2D 自绘，产物是 **356 KB** 的单文件 exe：不依赖运行时、不依赖任何 DLL、不释放临时目录、冷启动 0.3 秒内出窗口。
+iOS 与 Samsung 设备识器 + 验机工具，Windows 原生实现。控件层是 Win32 + Direct2D 自绘，产物是 **361 KB** 的单文件 exe：不依赖运行时、不依赖任何 DLL、不释放临时目录、冷启动 0.3 秒内出窗口。
 
 ## 为什么单开一个原生版
 
 Python + PySide6 那版压到 24.7 MB 已经是 Qt 的下限，而且 PyInstaller 单文件每次启动都要解包到临时目录。原生版把这两件事一起解决：
 
-- 体积 24.7 MB → 345 KB
+- 体积 24.7 MB → 361 KB
 - 启动从 2–4 秒降到 0.3 秒，无临时目录解包
 - 依赖只剩系统自带的 d2d1.dll / dwrite.dll / setupapi.dll / bcrypt.dll
 - 静态编译、无壳、无自解压，杀软误报面小
@@ -20,6 +20,21 @@ Python + PySide6 那版压到 24.7 MB 已经是 Qt 的下限，而且 PyInstalle
 - 模式判定：先用内置 PID 表，未命中退回描述关键字（DFU / Recovery / Download / MTP）
 - 轮询：`SetTimer` 1.5 秒一次，生成设备签名，变了才重绘
 - CRT：静态链接 `/MT`，加 `/GL /LTCG /OPT:REF /OPT:ICF`
+
+## 1.3 新增
+
+### 重复清单直接进表
+
+导出 CSV 多一列「重复」：同序列号的行写成 `重复 x2`，其余写 `-`。批量验机跑完直接导出，拿去和供应商对账、或者贴给同行看货，不用再手工筛。
+
+### 固件包机型匹配
+
+选完包不再是"认得出是什么包"就完了，还要回答"这个包能不能刷当前这台"。
+
+- 从包内条目名提取机型：`AP_SM-S928B_....tar.md5` → `SM-S928B`，`iPhone15,4_18.2_Restore.ipsw` → `iPhone15,4`
+- 和当前选中设备的型号比对（优先用验机读到的 ProductType / 型号，读不到退回 USB 描述里的型号）
+- 三种结论分开显示：绿色「型号匹配 SM-S928B」、黄色「型号不符，包是 SM-G991B」、灰色「设备型号未知 / 包里没有型号信息」
+- 配套把详情面板行距收了一档，固件条不再压住最后两行
 
 ## 1.2 新增
 
@@ -41,7 +56,7 @@ Python + PySide6 那版压到 24.7 MB 已经是 Qt 的下限，而且 PyInstalle
 
 - Apple：本地 usbmuxd（TCP 27015）→ lockdown 62078 → `GetValue` 读 ProductType / ProductVersion / SerialNumber / ActivationState。未配对时读取会被拒，界面直接写"需先在手机上点「信任」"，不做任何绕过
 - Samsung：Windows Portable Devices（MTP，系统自带驱动）读型号、厂商、固件版本、序列号、电量百分比
-- 导出：`导出验机表` 写 CSV（UTF-8 BOM，Excel 直接打开），一台一行，含平台 / 名称 / 模式 / 型号 / 序列号 / 固件 / 电量 / 激活状态 / VID / PID / 数据来源
+- 导出：`导出表` 写 CSV（UTF-8 BOM，Excel 直接打开），一台一行，含平台 / 名称 / 模式 / 型号 / 序列号 / 固件 / 电量 / 激活状态 / 重复 / VID / PID / 数据来源
 
 ### 固件包预检
 
@@ -104,7 +119,7 @@ build.ps1       编译脚本（静态链接、LTCG、大小优化）
 
 ## 与 Python 版的关系
 
-两版并存、互不覆盖：Python 版在 `QuiddreFlash` 目录（24.7 MB），原生版在 `QuiddreFlashCpp` 目录（345 KB）。原生版是主推版本，Python 版留作参照与功能试验田。
+两版并存、互不覆盖：Python 版在 `QuiddreFlash` 目录（24.7 MB），原生版在 `QuiddreFlashCpp` 目录（361 KB）。原生版是主推版本，Python 版留作参照与功能试验田。
 
 ## 已知限制
 
