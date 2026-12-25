@@ -12,6 +12,7 @@
 #include <commdlg.h>
 #include <shellapi.h>
 
+#include <algorithm>
 #include <map>
 #include <string>
 #include <time.h>
@@ -96,6 +97,7 @@ std::map<std::wstring, InspectInfo> g_cache;  // device key -> last reading
 std::map<std::wstring, int> g_dup;            // serial -> how many handsets share it
 std::map<std::wstring, HistoryEntry> g_history;  // serial -> past sightings
 std::map<std::wstring, LedgerEntry> g_ledger;    // serial -> vendor / price
+int g_view = 0;                                  // 0 = 设备详情, 1 = 台账汇总
 
 void EnsureInspect();
 
@@ -264,10 +266,10 @@ D2D1_RECT_F DetailRect() {
     return R(left, top, g_width - th::MARGIN, bottom);
 }
 
-D2D1_RECT_F HeaderButton(int fromRight, float w = 76.0f) {
+D2D1_RECT_F HeaderButton(int fromRight, float w = 72.0f) {
     float h = 32.0f;
     float y = (th::HEADER_H - h) / 2.0f;
-    float right = g_width - th::MARGIN - fromRight * (w + 8.0f);
+    float right = g_width - th::MARGIN - fromRight * (w + 6.0f);
     return R(right - w, y, right, y + h);
 }
 
@@ -277,6 +279,7 @@ D2D1_RECT_F BatchRect() { return HeaderButton(2); }
 D2D1_RECT_F FirmwareRect() { return HeaderButton(3); }
 D2D1_RECT_F ArchiveRect() { return HeaderButton(4); }
 D2D1_RECT_F MarkRect() { return HeaderButton(5); }
+D2D1_RECT_F SummaryRect() { return HeaderButton(6); }
 
 D2D1_COLOR_F PillTextColor(const std::wstring& mode) {
     if (mode == L"dfu" || mode == L"recovery" || mode == L"download") return th::col(th::OK_HEX);
@@ -367,7 +370,7 @@ void DrawHeader(ID2D1RenderTarget* rt, Pool& pool) {
 
     DrawLogo(rt, pool, th::MARGIN, (th::HEADER_H - 46.0f) / 2.0f, 46.0f);
 
-    float btnLeft = MarkRect().left;
+    float btnLeft = SummaryRect().left;
     Text(rt, pool, g_fonts.brand.get(), R(84, 16, btnLeft - 20, 44),
          th::col(th::TEXT_HEX), APP_TITLE);
 
@@ -401,6 +404,7 @@ void DrawHeader(ID2D1RenderTarget* rt, Pool& pool) {
     pillButton(FirmwareRect(), 3, L"固件包");
     pillButton(ArchiveRect(), 4, L"档案");
     pillButton(MarkRect(), 5, L"标记");
+    pillButton(SummaryRect(), 6, g_view == 1 ? L"明细" : L"汇总");
 }
 
 float MiniPill(ID2D1RenderTarget* rt, Pool& pool, float x, float y, const std::wstring& text,
@@ -688,10 +692,116 @@ void DrawFooter(ID2D1RenderTarget* rt, Pool& pool) {
     Text(rt, pool, g_fonts.status.get(), R(th::MARGIN + 4, top + 9, g_width / 2, top + 28),
          th::col(th::MUTED_HEX), g_status);
 
-    std::wstring version = L"Quiddre Flash 1.5.0";
+    std::wstring version = L"Quiddre Flash 1.6.0";
     float vw = TextWidth(version, 11.0f);
     Text(rt, pool, g_fonts.status.get(), R(g_width - 24 - vw, top + 9, g_width - 24, top + 28),
          th::col(th::MUTED_HEX), version);
+}
+
+// ---------------------------------------------------------------------------
+// Vendor roll-up: who sold what, at what price, how much of it came back
+// with a known-cloned serial.
+// ---------------------------------------------------------------------------
+void DrawSummary(ID2D1RenderTarget* rt, Pool& pool) {
+    D2D1_RECT_F panel = DetailRect();
+    FillRound(rt, pool, panel, th::RADIUS, th::col(th::SURFACE_HEX));
+    StrokeRound(rt, pool, panel, th::RADIUS, th::col(th::BORDER_HEX));
+
+    LedgerSummary sum = SummarizeLedger();
+
+    float x = panel.left + th::PAD;
+    float width = (panel.right - th::PAD) - x;
+    float y = panel.top + 22.0f;
+
+    Text(rt, pool, g_fonts.detailName.get(), R(x, y, x + width, y + 30),
+         th::col(th::TEXT_HEX), L"按供应商汇总");
+    y += 34.0f;
+
+    wchar_t sub[160];
+    swprintf_s(sub, L"%d 台已记账 · %zu 个供应商 · %d 台只验过没记账", sum.totalUnits,
+               sum.vendors.size(), sum.unmarked);
+    Text(rt, pool, g_fonts.detailDesc.get(), R(x, y, x + width, y + 18),
+         th::col(th::MUTED_HEX), sub);
+    y += 30.0f;
+
+    if (sum.vendors.empty()) {
+        Text(rt, pool, g_fonts.hintLeft.get(), R(x, y + 10, x + width, y + 80),
+             th::col(th::MUTED_HEX),
+             L"台账还是空的。插上设备、选中它，点顶部「标记」把供应商和收机价记下来，这里就会自动汇总。");
+        return;
+    }
+
+    std::vector<std::pair<std::wstring, VendorStat>> rows;
+    for (const auto& kv : sum.vendors) rows.push_back(kv);
+    std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) {
+        return a.second.units > b.second.units;
+    });
+
+    float c1 = x;
+    float c2 = x + 240.0f;
+    float c3 = x + 306.0f;
+    float c4 = x + 390.0f;
+    float c5 = x + 500.0f;
+
+    auto cell = [&](float cx, float cw, const std::wstring& v, D2D1_COLOR_F color, bool mono) {
+        Text(rt, pool, mono ? g_fonts.mono.get() : g_fonts.fieldValue.get(), R(cx, y, cx + cw, y + 20),
+             color, v);
+    };
+
+    cell(c1, 236.0f, L"供应商", th::col(th::MUTED_HEX), false);
+    cell(c2, 60.0f, L"台数", th::col(th::MUTED_HEX), false);
+    cell(c3, 78.0f, L"重号", th::col(th::MUTED_HEX), false);
+    cell(c4, 104.0f, L"均价", th::col(th::MUTED_HEX), false);
+    cell(c5, 120.0f, L"最近", th::col(th::MUTED_HEX), false);
+    y += 22.0f;
+    Hairline(rt, pool, x, x + width, y);
+    y += 10.0f;
+
+    int shown = 0;
+    for (const auto& r : rows) {
+        if (y + 28.0f > panel.bottom - 70.0f) break;
+        const VendorStat& st = r.second;
+        std::wstring name = r.first.empty() ? L"（未填供应商）" : r.first;
+
+        cell(c1, 236.0f, name, th::col(th::TEXT_HEX), false);
+        cell(c2, 60.0f, std::to_wstring(st.units), th::col(th::INFO_HEX), true);
+
+        std::wstring dupText = st.dupUnits > 0 ? std::to_wstring(st.dupUnits) : L"—";
+        cell(c3, 78.0f, dupText,
+             st.dupUnits > 0 ? th::col(th::DANGER_HEX) : th::col(th::MUTED_HEX), true);
+
+        std::wstring price = L"—";
+        if (st.priced > 0) {
+            wchar_t buf[48];
+            swprintf_s(buf, L"¥%.0f", st.priceSum / st.priced);
+            price = buf;
+        }
+        cell(c4, 104.0f, price, th::col(th::TEXT_HEX), true);
+        cell(c5, 200.0f, st.last.empty() ? L"—" : st.last.substr(0, 10), th::col(th::MUTED_HEX), true);
+
+        y += 28.0f;
+        ++shown;
+    }
+
+    if (shown < (int)rows.size()) {
+        wchar_t more[64];
+        swprintf_s(more, L"还有 %d 个供应商未显示（窗口拉高可看更多）", (int)rows.size() - shown);
+        Text(rt, pool, g_fonts.section.get(), R(x, y + 8, x + width, y + 28),
+             th::col(th::MUTED_HEX), more);
+        y += 30.0f;
+    }
+
+    // footer of the panel: total spend
+    double spend = 0.0;
+    int pricedTotal = 0;
+    for (const auto& r : rows) {
+        spend += r.second.priceSum;
+        pricedTotal += r.second.priced;
+    }
+    wchar_t total[160];
+    swprintf_s(total, L"合计 %d 台 · 已记价 %d 台 · 总成本 ¥%.0f", sum.totalUnits, pricedTotal, spend);
+    Text(rt, pool, g_fonts.fieldValue.get(),
+         R(x, panel.bottom - 46.0f, x + width, panel.bottom - 22.0f), th::col(th::MUTED_HEX), total);
 }
 
 void DrawAll() {
@@ -707,7 +817,8 @@ void DrawAll() {
 
     DrawHeader(g_rt.get(), pool);
     DrawList(g_rt.get(), pool);
-    DrawDetail(g_rt.get(), pool);
+    if (g_view == 1) DrawSummary(g_rt.get(), pool);
+    else DrawDetail(g_rt.get(), pool);
     DrawFooter(g_rt.get(), pool);
 
     HRESULT hr = g_rt->EndDraw();
@@ -1179,6 +1290,7 @@ void MouseMove(HWND hwnd, int px, int py) {
     else if (hit(FirmwareRect())) btn = 3;
     else if (hit(ArchiveRect())) btn = 4;
     else if (hit(MarkRect())) btn = 5;
+    else if (hit(SummaryRect())) btn = 6;
     if (btn != g_btnHover) {
         g_btnHover = btn;
         InvalidateRect(g_hwnd, nullptr, FALSE);
@@ -1238,6 +1350,13 @@ void LeftDown(HWND hwnd, int px, int py) {
     D2D1_RECT_F fwBtn = FirmwareRect();
     if (x >= fwBtn.left && x <= fwBtn.right && y >= fwBtn.top && y <= fwBtn.bottom) {
         DoPickFirmware();
+        return;
+    }
+
+    D2D1_RECT_F sumBtn = SummaryRect();
+    if (x >= sumBtn.left && x <= sumBtn.right && y >= sumBtn.top && y <= sumBtn.bottom) {
+        g_view = g_view == 1 ? 0 : 1;
+        InvalidateRect(hwnd, nullptr, FALSE);
         return;
     }
 
