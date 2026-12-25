@@ -1,12 +1,12 @@
 # Quiddre Flash（原生版）
 
-iOS 与 Samsung 设备识器 + 验机工具，Windows 原生实现。控件层是 Win32 + Direct2D 自绘，产物是 **392 KB** 的单文件 exe：不依赖运行时、不依赖任何 DLL、不释放临时目录、冷启动 0.3 秒内出窗口。
+iOS 与 Samsung 设备识器 + 验机工具，Windows 原生实现。控件层是 Win32 + Direct2D 自绘，产物是 **426 KB** 的单文件 exe：不依赖运行时、不依赖任何 DLL、不释放临时目录、冷启动 0.3 秒内出窗口。
 
 ## 为什么单开一个原生版
 
 Python + PySide6 那版压到 24.7 MB 已经是 Qt 的下限，而且 PyInstaller 单文件每次启动都要解包到临时目录。原生版把这两件事一起解决：
 
-- 体积 24.7 MB → 392 KB
+- 体积 24.7 MB → 426 KB
 - 启动从 2–4 秒降到 0.3 秒，无临时目录解包
 - 依赖只剩系统自带的 d2d1.dll / dwrite.dll / setupapi.dll / bcrypt.dll
 - 静态编译、无壳、无自解压，杀软误报面小
@@ -20,6 +20,18 @@ Python + PySide6 那版压到 24.7 MB 已经是 Qt 的下限，而且 PyInstalle
 - 模式判定：先用内置 PID 表，未命中退回描述关键字（DFU / Recovery / Download / MTP）
 - 轮询：`SetTimer` 1.5 秒一次，生成设备签名，变了才重绘
 - CRT：静态链接 `/MT`，加 `/GL /LTCG /OPT:REF /OPT:ICF`
+
+## 1.6 新增
+
+### 台账汇总页
+
+顶部点 `汇总`，右侧面板换成一张按供应商的账：
+
+- 每个供应商一行：台数、其中几台重号、均价、最近一次到货日期
+- 没填供应商的单独归成「（未填供应商）」，不丢掉，方便回头补
+- 底部一行合计：总台数、已记价台数、总成本
+- 按台数降序排，货进得多的排前面；再点一次按钮回到设备明细
+- 数据全来自 `ledger.csv` 与 `history.csv`，不联网、不新增文件
 
 ## 1.5 新增
 
@@ -142,7 +154,7 @@ build.ps1       编译脚本（静态链接、LTCG、大小优化）
 
 ## 与 Python 版的关系
 
-两版并存、互不覆盖：Python 版在 `QuiddreFlash` 目录（24.7 MB），原生版在 `QuiddreFlashCpp` 目录（392 KB）。原生版是主推版本，Python 版留作参照与功能试验田。
+两版并存、互不覆盖：Python 版在 `QuiddreFlash` 目录（24.7 MB），原生版在 `QuiddreFlashCpp` 目录（426 KB）。原生版是主推版本，Python 版留作参照与功能试验田。
 
 ## 已知限制
 
