@@ -64,3 +64,20 @@ struct LedgerEntry {
 std::wstring LedgerPath();
 std::map<std::wstring, LedgerEntry> LoadLedger();
 bool SaveLedgerEntry(const std::wstring& serial, const LedgerEntry& entry);
+
+// Roll-up of ledger + archive, grouped by vendor.
+struct VendorStat {
+    int units = 0;
+    int dupUnits = 0;
+    int priced = 0;
+    double priceSum = 0.0;
+    std::wstring last;  // newest date seen for this vendor
+};
+
+struct LedgerSummary {
+    std::map<std::wstring, VendorStat> vendors;  // key: vendor ("" => 未填供应商)
+    int totalUnits = 0;
+    int unmarked = 0;  // serials in the archive that never got a ledger row
+};
+
+LedgerSummary SummarizeLedger();
