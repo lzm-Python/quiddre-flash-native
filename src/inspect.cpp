@@ -686,6 +686,41 @@ bool SaveLedgerEntry(const std::wstring& serial, const LedgerEntry& entry) {
     return true;
 }
 
+LedgerSummary SummarizeLedger() {
+    LedgerSummary sum;
+    auto ledger = LoadLedger();
+    auto history = LoadHistory();
+
+    for (const auto& kv : ledger) {
+        const LedgerEntry& e = kv.second;
+        VendorStat& st = sum.vendors[e.vendor];
+        st.units += 1;
+
+        auto hit = history.find(kv.first);
+        if (hit != history.end() && hit->second.count > 1) st.dupUnits += 1;
+
+        if (!e.price.empty()) {
+            wchar_t* end = nullptr;
+            double v = wcstod(e.price.c_str(), &end);
+            if (end && end != e.price.c_str()) {
+                st.priceSum += v;
+                st.priced += 1;
+            }
+        }
+
+        std::wstring when = e.when;
+        if (hit != history.end() && hit->second.last > when) when = hit->second.last;
+        if (when > st.last) st.last = when;
+
+        sum.totalUnits += 1;
+    }
+
+    for (const auto& kv : history) {
+        if (ledger.find(kv.first) == ledger.end()) sum.unmarked += 1;
+    }
+    return sum;
+}
+
 std::map<std::wstring, HistoryEntry> LoadHistory() {
     std::map<std::wstring, HistoryEntry> out;
     std::wstring path = ArchivePath();
